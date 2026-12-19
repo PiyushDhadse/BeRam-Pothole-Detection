@@ -129,6 +129,10 @@ export async function predictImage(file, coords, conf = DEFAULT_CONFIDENCE) {
   return {
     detections: Array.isArray(payload.detections) ? payload.detections : [],
     count: Number(payload.count) || 0,
+    pothole_count: Number(payload.pothole_count) || 0,
+    crack_count: Number(payload.crack_count) || 0,
+    total_damage_count: Number(payload.total_damage_count) || 0,
+    frame_severity: payload.frame_severity ?? "none",
     report_created: Boolean(payload.report_created),
     duplicate_skipped: Boolean(payload.duplicate_skipped),
     report: payload.report ?? null,

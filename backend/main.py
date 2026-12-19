@@ -367,6 +367,7 @@ def _persist_report_if_new(
     jpeg_bytes: bytes,
     width: Optional[int],
     height: Optional[int],
+    summary: Optional[dict] = None,
 ):
     with REPORT_LOCK:
         now_epoch = time.time()
@@ -388,12 +389,19 @@ def _persist_report_if_new(
             report_id = uuid.uuid4().hex[:8]
 
         img_filename = f"{report_id}.jpg"
+        summary = summary or {}
+        frame_severity = (
+            summary.get("frame_severity") or primary["severity"] or "minor"
+        )
         report_data = {
             "id": report_id,
             "type": primary["class"],
             "severity": primary["severity"],
             "confidence": primary["confidence"],
             "detections_count": detections_count,
+            "pothole_count": summary.get("pothole_count", 0),
+            "crack_count": summary.get("crack_count", 0),
+            "frame_severity": frame_severity,
             "latitude": round(latitude, 6),
             "longitude": round(longitude, 6),
             "timestamp": iso_time,
@@ -689,12 +697,14 @@ def _process_prediction_unlocked(raw_bytes: bytes, conf: float) -> dict:
     jpeg_bytes = buf.tobytes()
     annotated_b64 = base64.b64encode(jpeg_bytes).decode("utf-8")
 
+    summary = frame_damage_summary(detections)
     return {
         "detections": detections,
         "jpeg_bytes": jpeg_bytes,
         "annotated_b64": annotated_b64,
         "width": w,
         "height": h,
+        **summary,
     }
 
 
@@ -1116,6 +1126,12 @@ async def predict(
     detections = processed["detections"]
     jpeg_bytes = processed["jpeg_bytes"]
     annotated_b64 = processed["annotated_b64"]
+    summary = {
+        "pothole_count": processed.get("pothole_count", 0),
+        "crack_count": processed.get("crack_count", 0),
+        "total_damage_count": processed.get("total_damage_count", 0),
+        "frame_severity": processed.get("frame_severity", "none"),
+    }
 
     report_created = False
     duplicate_skipped = False
@@ -1140,6 +1156,7 @@ async def predict(
                 jpeg_bytes,
                 processed.get("width"),
                 processed.get("height"),
+                summary,
             )
         except Exception:
             logger.exception("Failed to persist detection report")
@@ -1154,6 +1171,10 @@ async def predict(
     return {
         "detections": detections,
         "count": len(detections),
+        "pothole_count": processed.get("pothole_count", 0),
+        "crack_count": processed.get("crack_count", 0),
+        "total_damage_count": processed.get("total_damage_count", 0),
+        "frame_severity": processed.get("frame_severity", "none"),
         "report_created": report_created,
         "duplicate_skipped": duplicate_skipped,
         "report": saved_report,
@@ -1163,6 +1184,32 @@ async def predict(
 
 def severity_rank_value(severity: str) -> int:
     return {"minor": 1, "moderate": 2, "severe": 3}.get(severity, 0)
+
+
+def frame_damage_summary(detections: list) -> dict:
+    """Count potholes/cracks per frame and derive overall severity ranking.
+
+    Returns:
+        {pothole_count, crack_count, total_damage_count, frame_severity}
+    """
+    if not detections:
+        return {
+            "pothole_count": 0,
+            "crack_count": 0,
+            "total_damage_count": 0,
+            "frame_severity": "none",
+        }
+    rank_map = {"minor": 1, "moderate": 2, "severe": 3}
+    best = max(
+        (d.get("severity") for d in detections),
+        key=lambda s: rank_map.get(str(s).lower(), 0),
+    )
+    return {
+        "pothole_count": sum(1 for d in detections if d.get("class") == "pothole"),
+        "crack_count": sum(1 for d in detections if d.get("class") == "crack"),
+        "total_damage_count": len(detections),
+        "frame_severity": best,
+    }
 
 
 # Registered after explicit /static/reports/<file> so DB-backed report images win,

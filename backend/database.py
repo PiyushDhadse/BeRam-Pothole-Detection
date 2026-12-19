@@ -295,6 +295,9 @@ class Report(Base):
     severity: Mapped[str] = mapped_column(String(16), nullable=False, default="minor")
     confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     detections_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    pothole_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    crack_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    frame_severity: Mapped[str] = mapped_column(String(16), nullable=False, default="none")
     latitude: Mapped[float] = mapped_column(Float, nullable=False)
     longitude: Mapped[float] = mapped_column(Float, nullable=False)
     timestamp: Mapped[str] = mapped_column(String(40), nullable=False)
@@ -346,6 +349,18 @@ def init_db() -> None:
                     text(f"ALTER TABLE media_assets ADD COLUMN {name} {sql_type}")
                 )
 
+    # Lightweight additive migration for reports table (per-class counts + frame severity)
+    report_additions = (
+        ("pothole_count", "INTEGER DEFAULT 0"),
+        ("crack_count", "INTEGER DEFAULT 0"),
+        ("frame_severity", "VARCHAR(16) DEFAULT 'none'"),
+    )
+    existing_reports = {column["name"] for column in inspector.get_columns("reports")}
+    with ENGINE.begin() as connection:
+        for name, sql_type in report_additions:
+            if name not in existing_reports:
+                connection.execute(text(f"ALTER TABLE reports ADD COLUMN {name} {sql_type}"))
+
 
 def check_database() -> bool:
     try:
@@ -369,6 +384,9 @@ def report_to_dict(row: Report) -> dict:
         "severity": row.severity,
         "confidence": row.confidence,
         "detections_count": row.detections_count,
+        "pothole_count": row.pothole_count,
+        "crack_count": row.crack_count,
+        "frame_severity": row.frame_severity,
         "latitude": row.latitude,
         "longitude": row.longitude,
         "timestamp": row.timestamp,
@@ -469,6 +487,9 @@ def _report_row(entry: dict, *, media_id: Optional[str] = None, created_at=None)
         severity=str(entry.get("severity") or "minor"),
         confidence=float(entry.get("confidence") or 0.0),
         detections_count=int(entry.get("detections_count") or 0),
+        pothole_count=int(entry.get("pothole_count", 0)),
+        crack_count=int(entry.get("crack_count", 0)),
+        frame_severity=str(entry.get("frame_severity", "none")),
         latitude=float(entry["latitude"]),
         longitude=float(entry["longitude"]),
         timestamp=str(entry.get("timestamp") or utcnow().isoformat()),

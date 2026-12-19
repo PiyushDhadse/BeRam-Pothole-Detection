@@ -153,6 +153,12 @@ export default function ScanPage() {
 
   const [lastPreview, setLastPreview] = useState(null);
   const [lastDetections, setLastDetections] = useState([]);
+  const [frameSummary, setFrameSummary] = useState({
+    pothole_count: 0,
+    crack_count: 0,
+    total_damage_count: 0,
+    frame_severity: "none",
+  });
   const [statusMsg, setStatusMsg] = useState("Ready.");
   const [stats, setStats] = useState({ sent: 0, reports: 0, duplicates: 0 });
 
@@ -261,6 +267,14 @@ export default function ScanPage() {
         : null
     );
     setLastDetections(Array.isArray(data.detections) ? data.detections : []);
+
+    setFrameSummary({
+      pothole_count: Number(data.pothole_count) || 0,
+      crack_count: Number(data.crack_count) || 0,
+      total_damage_count:
+        Number(data.total_damage_count) || data.detections?.length || 0,
+      frame_severity: data.frame_severity || "none",
+    });
 
     setStats((prev) => ({
       sent: prev.sent + 1,
@@ -699,6 +713,27 @@ export default function ScanPage() {
                       {Math.round((Number(topDetection.confidence) || 0) * 100)}%
                     </div>
                   )}
+                  <div
+                    className={`absolute left-3 bottom-3 inline-flex gap-2 rounded-lg border bg-slate-950/90 px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wide ring-1 ${
+                      frameSummary.frame_severity === "severe"
+                        ? "text-red-300 border-red-600/70 bg-red-950/40"
+                        : frameSummary.frame_severity === "moderate"
+                        ? "text-amber-300 border-amber-600/70 bg-amber-950/40"
+                        : "text-slate-300 border-slate-700/70"
+                    }`}
+                  >
+                    <span className="flex items-center gap-0.5">
+                      <span className="h-2 w-2 rounded-full bg-blue-400" />
+                      P:{frameSummary.pothole_count}
+                    </span>
+                    <span className="flex items-center gap-0.5">
+                      <span className="h-2 w-2 rounded-full bg-cyan-400" />
+                      C:{frameSummary.crack_count}
+                    </span>
+                    <span>
+                      F:{frameSummary.frame_severity}
+                    </span>
+                  </div>
                 </>
               )}
             </div>
