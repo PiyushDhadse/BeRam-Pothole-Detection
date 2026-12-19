@@ -57,7 +57,7 @@ The backend previously exceeded Render's memory limit because importing PyTorch/
 - `BERAM_PRIVACY_BLUR` is **off by default**. OpenCV 4.11's Haar cascade face/plate detector allocates ~150-300 MB on first use; enable `BERAM_PRIVACY_BLUR=1` only on hosts with more than 1 GB RAM.
 - `MAX_IMAGE_PIXELS` defaults to `16_000_000` so very large uploads cannot allocate huge decode/annotation copies.
 - Prediction processing is serialized to prevent concurrent requests from stacking memory spikes.
-- `BERAM_ORT_THREADS` (default `2`) and `BERAM_CV_THREADS` (default `1`) can tune CPU use.
+- `BERAM_ORT_THREADS` (default `1`) and `BERAM_CV_THREADS` (default `1`) tune CPU use; raise `BERAM_ORT_THREADS` on local multi-core machines.
 - Keep the service at **1 instance** and set Health Check Path to `/health`; after deploy, `/health` should report `"model_backend":"onnx"` and `"device":"cpu"`.
 
 ## Database schema

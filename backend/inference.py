@@ -123,7 +123,7 @@ class OnnxSegmentationModel:
 
         import onnxruntime as ort
 
-        threads = _env_int("BERAM_ORT_THREADS", 2, minimum=1)
+        threads = _env_int("BERAM_ORT_THREADS", 1, minimum=1)
         options = ort.SessionOptions()
         options.intra_op_num_threads = threads
         options.inter_op_num_threads = 1
@@ -131,6 +131,10 @@ class OnnxSegmentationModel:
         # Avoiding large cached activation arenas keeps RSS tight and stable.
         options.enable_cpu_mem_arena = False
         options.enable_mem_pattern = False
+        # Do not busy-spin worker threads; throttled CPU containers benefit from
+        # yielding, and inference is serialized per request anyway.
+        options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        options.add_session_config_entry("session.inter_op.allow_spinning", "0")
 
         providers = ["CPUExecutionProvider"]
         if "CUDAExecutionProvider" in ort.get_available_providers() and os.environ.get(
