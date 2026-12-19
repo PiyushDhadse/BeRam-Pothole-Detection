@@ -38,30 +38,33 @@ The same root `Dockerfile` also works on Render:
 - Add a Render Disk mounted at `/app/data` if reports/images must survive redeploys.
 - If the build previously installed a broken OpenCV, trigger **Clear build cache & deploy** after pulling the updated `requirements.txt`.
 
-## 2. Deploy the frontend on Vercel (Dockerfile)
+## 2. Deploy the frontend on Vercel
+
+Vercel's native Next.js builder is the recommended path and does not need Docker:
 
 1. In Vercel, choose **Add New Project** and import the same repository.
 2. Set **Root Directory** to `beram`.
-3. Framework Preset should resolve to **Container** because `beram/Dockerfile.vercel` exists.
-   - If Vercel still selects Next.js, set **Framework Preset → Container** manually.
-   - Leave Build Command / Output Directory / Install Command empty (they come from the Dockerfile).
+3. Framework Preset: **Next.js** (default). Leave Build Command / Output Directory / Install Command empty.
+   - `next.config.mjs` only enables `output: "standalone"` when `NEXT_STANDALONE=1` (used by `Dockerfile.vercel`), so Vercel's native build does not use standalone output.
 4. Add these Environment Variables for **Production** (and Preview if desired):
 
    | Name | Value |
    |---|---|
-   | `NEXT_PUBLIC_API_URL` | `https://<railway-domain>` |
-   | `NEXT_PUBLIC_WS_URL` | `wss://<railway-domain>/ws` |
+   | `NEXT_PUBLIC_API_URL` | `https://<backend-domain>` |
+   | `NEXT_PUBLIC_WS_URL` | `wss://<backend-domain>/ws` |
    | `NEXT_PUBLIC_DEFAULT_CONF` | `0.35` |
    | `PORT` | `3000` |
 
-   - `NEXT_PUBLIC_*` values are inlined during `next build`; the Dockerfile receives them as build arguments, so set them **before** deploying.
-   - `PORT=3000` tells Vercel to route traffic to the port the Next.js standalone server listens on. Vercel defaults to port `80`, so this variable is required.
+   - `NEXT_PUBLIC_*` values are inlined during the build, so update them and redeploy whenever the backend URL changes.
+   - `PORT=3000` is required when using the Container preset with `Dockerfile.vercel`; it is harmless for the native Next.js preset.
 5. Deploy, then verify:
    - `https://<vercel-domain>/` → dashboard loads without backend connection errors
    - `https://<vercel-domain>/scan` → camera/GPS page loads
    - Upload a test image or capture a scan; the report appears in the feed/map and via WebSocket.
 
-If the Railway domain changes, update `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_WS_URL` in Vercel and redeploy (a rebuild is required for `NEXT_PUBLIC_*` changes).
+**Container alternative:** if you specifically want Vercel Container Runtime, set Framework Preset to **Container** so Vercel builds `beram/Dockerfile.vercel`. That Dockerfile sets `NEXT_STANDALONE=1` before `next build` so the standalone server output is generated for the container.
+
+If the backend domain changes, update `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_WS_URL` in Vercel and redeploy (a rebuild is required for `NEXT_PUBLIC_*` changes).
 
 ## Local Docker smoke tests
 
