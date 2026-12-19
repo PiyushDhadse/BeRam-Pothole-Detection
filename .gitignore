@@ -12,6 +12,7 @@ env/
 .pytest_cache/
 
 # Machine Learning & Datasets (Keep the trained PyTorch + ONNX models and required training visuals)
+# Downloaded datasets are local-only (raw archives, extracted files, converted/merged splits).
 datasets/
 raw_videos/
 temp_frames/
@@ -25,6 +26,10 @@ temp_frames/
 runs/detect/
 runs/segment/*
 !runs/segment/train/
+# Generated fine-tuning artifacts, candidate weights, and local backups stay out of git.
+reports/
+backend/ml_training/candidate_v3/
+backend/models/best_v3.*
 
 # Expo / React Native (Mobile)
 node_modules/
