@@ -1,0 +1,8 @@
+# Local training / ONNX export dependencies (not installed on Render).
+# The deployed backend only needs requirements.txt (onnxruntime + best.onnx).
+-r requirements.txt
+ultralytics==8.4.243
+# Optional GPU training wheel for local CUDA use, e.g. on RTX 3050:
+# torch==2.15.0+cu... (match your CUDA driver)
+onnx==1.24.0
+onnxslim==0.1.101

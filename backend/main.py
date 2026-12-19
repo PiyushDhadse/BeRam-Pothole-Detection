@@ -34,7 +34,6 @@ from fastapi.responses import (
 )
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
-from ultralytics import YOLO
 
 from backend.database import (
     check_database,
@@ -62,6 +61,7 @@ if not logger.handlers:
 
 BASE_DIR = Path(__file__).resolve().parent
 MODEL_PATH = BASE_DIR / "models" / "best.pt"
+MODEL_ONNX_PATH = BASE_DIR / "models" / "best.onnx"
 _DATA_DIR_ENV = os.environ.get("BERAM_DATA_DIR", "").strip()
 DATA_DIR = Path(_DATA_DIR_ENV).expanduser() if _DATA_DIR_ENV else BASE_DIR
 STATIC_DIR = DATA_DIR / "static"
@@ -70,11 +70,19 @@ REPORTS_DB = DATA_DIR / "reports.json"
 DASHBOARD_HTML = BASE_DIR.parent / "dashboard" / "index.html"
 
 MAX_UPLOAD_BYTES = int(os.environ.get("MAX_UPLOAD_BYTES", str(25 * 1024 * 1024)))
-MAX_IMAGE_PIXELS = int(os.environ.get("MAX_IMAGE_PIXELS", str(40_000_000)))
+MAX_IMAGE_PIXELS = int(os.environ.get("MAX_IMAGE_PIXELS", str(16_000_000)))
 DUPLICATE_DISTANCE_M = float(os.environ.get("DUPLICATE_DISTANCE_M", "10.0"))
 DUPLICATE_WINDOW_S = float(os.environ.get("DUPLICATE_WINDOW_S", "30.0"))
 
-def _resolve_inference_device() -> str:
+try:
+    cv2.setNumThreads(max(1, int(os.environ.get("BERAM_CV_THREADS", "1"))))
+except (TypeError, ValueError):
+    cv2.setNumThreads(1)
+
+INFERENCE_DEVICE = "cpu"
+
+
+def _resolve_torch_device() -> str:
     requested = os.environ.get("BERAM_DEVICE", "").strip()
     if requested:
         return requested
@@ -88,13 +96,13 @@ def _resolve_inference_device() -> str:
     return "cpu"
 
 
-INFERENCE_DEVICE = _resolve_inference_device()
-logger.info("Inference device: %s", INFERENCE_DEVICE)
-
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
 REPORTS_DIR.mkdir(parents=True, exist_ok=True)
 REPORT_LOCK = threading.Lock()
 MODEL_LOCK = threading.Lock()
+# Serialize full frame processing so concurrent requests cannot stack decoded
+# full-resolution images and overlay copies above a small host's memory limit.
+PREDICT_LOCK = threading.Lock()
 
 # Create the SQLite/PostgreSQL schema before serving requests.
 init_db()
@@ -126,15 +134,46 @@ async def validation_exception_handler(_request, exc: RequestValidationError):
         error_text = "Invalid request"
     return JSONResponse(status_code=422, content={"error": error_text})
 
-if not MODEL_PATH.is_file():
-    raise FileNotFoundError(f"YOLO model weights not found at {MODEL_PATH}")
+if not MODEL_PATH.is_file() and not MODEL_ONNX_PATH.is_file():
+    raise FileNotFoundError(
+        f"Segmentation model not found at {MODEL_ONNX_PATH} or {MODEL_PATH}"
+    )
 
-# Load trained YOLOv8s-seg model
-model = YOLO(str(MODEL_PATH))
+# Prefer the exported ONNX Runtime model: it runs the same YOLOv8s-seg weights
+# without importing PyTorch/Ultralytics, keeping memory low on 512 MB hosts.
+MODEL_READY = False
+MODEL_BACKEND = "onnx" if MODEL_ONNX_PATH.is_file() else "ultralytics"
+DETECTOR = None
+model = None
+if MODEL_ONNX_PATH.is_file():
+    from backend.inference import OnnxSegmentationModel
+
+    DETECTOR = OnnxSegmentationModel(MODEL_ONNX_PATH)
+    INFERENCE_DEVICE = DETECTOR.device
+    MODEL_READY = True
+else:
+    from ultralytics import YOLO
+
+    INFERENCE_DEVICE = _resolve_torch_device()
+    logger.info("Inference device: %s", INFERENCE_DEVICE)
+    model = YOLO(str(MODEL_PATH))
+    MODEL_READY = True
+
+logger.info("Model backend: %s (%s)", MODEL_BACKEND, INFERENCE_DEVICE)
 
 # Built-in OpenCV Haar cascades for face & license plate privacy blurring.
 # OpenCV 5.x wheels no longer ship CascadeClassifier/cv2.data, so degrade
 # gracefully (with a warning) instead of crashing the whole API at startup.
+# OpenCV 4.11's Haar detector allocates ~150-300 MB on its first call, so the
+# bonus blur is opt-in to keep Render's 512 MB free instance stable.
+PRIVACY_BLUR_ENABLED = os.environ.get("BERAM_PRIVACY_BLUR", "").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+    "on",
+)
+
+
 def _load_cascade(filename: str):
     classifier_cls = getattr(cv2, "CascadeClassifier", None)
     haarcascades = getattr(getattr(cv2, "data", None), "haarcascades", None)
@@ -151,8 +190,12 @@ def _load_cascade(filename: str):
         return None
 
 
-face_cascade = _load_cascade("haarcascade_frontalface_default.xml")
-plate_cascade = _load_cascade("haarcascade_russian_plate_number.xml")
+if PRIVACY_BLUR_ENABLED:
+    face_cascade = _load_cascade("haarcascade_frontalface_default.xml")
+    plate_cascade = _load_cascade("haarcascade_russian_plate_number.xml")
+else:
+    face_cascade = None
+    plate_cascade = None
 
 
 class ImageInputError(ValueError):
@@ -415,6 +458,8 @@ def classify_severity(mask_area_ratio: float) -> str:
 
 
 def blur_sensitive_regions(img: np.ndarray) -> np.ndarray:
+    if not PRIVACY_BLUR_ENABLED or (face_cascade is None and plate_cascade is None):
+        return img
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     for cascade in (face_cascade, plate_cascade):
         if cascade is None or cascade.empty():
@@ -455,7 +500,9 @@ def normalize_timestamp(value: Optional[str]) -> str:
 
 
 def _resolve_class_label(cls_id: int) -> str:
-    names = getattr(model, "names", None)
+    names = getattr(DETECTOR, "names", None)
+    if names is None:
+        names = getattr(model, "names", None)
     if isinstance(names, dict):
         label = names.get(cls_id, str(cls_id))
     elif isinstance(names, (list, tuple)) and 0 <= cls_id < len(names):
@@ -466,7 +513,53 @@ def _resolve_class_label(cls_id: int) -> str:
     return label or str(cls_id)
 
 
+def _detect_objects(img: np.ndarray, conf: float) -> list:
+    """Run the active segmentation backend and return source-pixel detections."""
+    if DETECTOR is not None:
+        return DETECTOR.predict(img, conf_thres=conf)
+
+    results = model.predict(
+        img, conf=conf, device=INFERENCE_DEVICE, verbose=False
+    )
+    raw_detections = []
+    if not results:
+        return raw_detections
+    res = results[0]
+    boxes = getattr(res, "boxes", None)
+    masks = getattr(res, "masks", None)
+    mask_xy = getattr(masks, "xy", None) if masks is not None else None
+    if boxes is None or len(boxes) == 0:
+        return raw_detections
+
+    for i in range(len(boxes)):
+        try:
+            cls_id = int(boxes.cls[i].item())
+            coords = boxes.xyxy[i].tolist()
+            if len(coords) < 4:
+                continue
+            raw_detections.append(
+                {
+                    "class": _resolve_class_label(cls_id),
+                    "confidence": float(boxes.conf[i].item()),
+                    "bbox": [float(v) for v in coords[:4]],
+                    "polygon": mask_xy[i]
+                    if mask_xy is not None and i < len(mask_xy)
+                    else None,
+                }
+            )
+        except Exception:
+            logger.exception(
+                "Skipping malformed detection %s in prediction result", i
+            )
+    return raw_detections
+
+
 def _process_prediction(raw_bytes: bytes, conf: float) -> dict:
+    with PREDICT_LOCK:
+        return _process_prediction_unlocked(raw_bytes, conf)
+
+
+def _process_prediction_unlocked(raw_bytes: bytes, conf: float) -> dict:
     np_arr = np.frombuffer(raw_bytes, np.uint8)
     try:
         img = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
@@ -495,101 +588,92 @@ def _process_prediction(raw_bytes: bytes, conf: float) -> dict:
 
     with MODEL_LOCK:
         try:
-            results = model.predict(
-                img, conf=conf, device=INFERENCE_DEVICE, verbose=False
-            )
+            raw_detections = _detect_objects(img, conf)
         except Exception as exc:
             logger.exception("Model prediction failed")
             raise RuntimeError("Model prediction failed") from exc
 
     detections = []
 
-    if results and len(results) > 0:
-        res = results[0]
-        boxes = getattr(res, "boxes", None)
-        masks = getattr(res, "masks", None)
-        mask_xy = getattr(masks, "xy", None) if masks is not None else None
+    for i, raw_det in enumerate(raw_detections):
+        try:
+            label = str(raw_det.get("class") or "damage").strip().lower() or "damage"
+            score = round(float(raw_det.get("confidence") or 0.0), 4)
+            coords = raw_det.get("bbox")
+            if coords is None or len(coords) < 4:
+                continue
+            raw_x1, raw_y1, raw_x2, raw_y2 = [float(v) for v in coords[:4]]
+            if not all(math.isfinite(v) for v in (raw_x1, raw_y1, raw_x2, raw_y2)):
+                continue
+            x1 = min(max(raw_x1, 0.0), float(w))
+            x2 = min(max(raw_x2, 0.0), float(w))
+            y1 = min(max(raw_y1, 0.0), float(h))
+            y2 = min(max(raw_y2, 0.0), float(h))
+            if x2 <= x1 or y2 <= y1:
+                continue
+            x1, y1, x2, y2 = [round(v, 1) for v in (x1, y1, x2, y2)]
 
-        if boxes is not None and len(boxes) > 0:
-            for i in range(len(boxes)):
-                try:
-                    cls_id = int(boxes.cls[i].item())
-                    label = _resolve_class_label(cls_id)
-                    score = round(float(boxes.conf[i].item()), 4)
-                    coords = boxes.xyxy[i].tolist()
-                    if len(coords) < 4:
-                        continue
-                    raw_x1, raw_y1, raw_x2, raw_y2 = [float(v) for v in coords[:4]]
-                    if not all(math.isfinite(v) for v in (raw_x1, raw_y1, raw_x2, raw_y2)):
-                        continue
-                    x1 = min(max(raw_x1, 0.0), float(w))
-                    x2 = min(max(raw_x2, 0.0), float(w))
-                    y1 = min(max(raw_y1, 0.0), float(h))
-                    y2 = min(max(raw_y2, 0.0), float(h))
-                    if x2 <= x1 or y2 <= y1:
-                        continue
-                    x1, y1, x2, y2 = [round(v, 1) for v in (x1, y1, x2, y2)]
+            mask_pixels = 0.0
+            polygon_pts = []
+            color = (0, 69, 255) if label == "pothole" else (0, 215, 255)
 
-                    mask_pixels = 0.0
-                    polygon_pts = []
-                    color = (0, 69, 255) if label == "pothole" else (0, 215, 255)
-
-                    if mask_xy is not None and i < len(mask_xy):
-                        pts = np.asarray(mask_xy[i], dtype=np.int32)
-                        if pts.ndim == 2 and len(pts) >= 3:
-                            mask_pixels = float(cv2.contourArea(pts))
-                            polygon_pts = [
-                                [
-                                    round(min(max(float(p[0]) / w, 0.0), 1.0), 4),
-                                    round(min(max(float(p[1]) / h, 0.0), 1.0), 4),
-                                ]
-                                for p in pts
-                            ]
-                            pts_poly = pts.reshape(-1, 1, 2)
-                            cv2.fillPoly(overlay, [pts_poly], color)
-                            cv2.polylines(
-                                annotated,
-                                [pts_poly],
-                                isClosed=True,
-                                color=color,
-                                thickness=2,
-                            )
-
-                    if mask_pixels <= 0.0:
-                        mask_pixels = max(1.0, (x2 - x1) * (y2 - y1) * 0.6)
-
-                    area_ratio = max(0.0, min(1.0, mask_pixels / total_pixels))
-                    sev = classify_severity(area_ratio)
-
-                    cv2.rectangle(
-                        annotated, (int(x1), int(y1)), (int(x2), int(y2)), color, 2
-                    )
-                    tag = f"{label} {score:.2f} [{sev}]"
-                    cv2.putText(
+            raw_poly = raw_det.get("polygon")
+            if raw_poly is not None:
+                pts = np.asarray(raw_poly, dtype=np.int32)
+                if pts.ndim == 2 and len(pts) >= 3:
+                    mask_pixels = float(cv2.contourArea(pts))
+                    polygon_pts = [
+                        [
+                            round(min(max(float(p[0]) / w, 0.0), 1.0), 4),
+                            round(min(max(float(p[1]) / h, 0.0), 1.0), 4),
+                        ]
+                        for p in pts
+                    ]
+                    pts_poly = pts.reshape(-1, 1, 2)
+                    cv2.fillPoly(overlay, [pts_poly], color)
+                    cv2.polylines(
                         annotated,
-                        tag,
-                        (int(x1), max(20, int(y1) - 8)),
-                        cv2.FONT_HERSHEY_SIMPLEX,
-                        0.55,
-                        color,
-                        2,
+                        [pts_poly],
+                        isClosed=True,
+                        color=color,
+                        thickness=2,
                     )
 
-                    detections.append(
-                        {
-                            "class": label,
-                            "confidence": score,
-                            "severity": sev,
-                            "mask_area_pct": round(area_ratio * 100, 2),
-                            "bbox": [x1, y1, x2, y2],
-                            "polygon": polygon_pts,
-                        }
-                    )
-                except Exception:
-                    logger.exception(
-                        "Skipping malformed detection %s in prediction result", i
-                    )
-                    continue
+            if mask_pixels <= 0.0:
+                mask_pixels = max(1.0, (x2 - x1) * (y2 - y1) * 0.6)
+
+            area_ratio = max(0.0, min(1.0, mask_pixels / total_pixels))
+            sev = classify_severity(area_ratio)
+
+            cv2.rectangle(
+                annotated, (int(x1), int(y1)), (int(x2), int(y2)), color, 2
+            )
+            tag = f"{label} {score:.2f} [{sev}]"
+            cv2.putText(
+                annotated,
+                tag,
+                (int(x1), max(20, int(y1) - 8)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.55,
+                color,
+                2,
+            )
+
+            detections.append(
+                {
+                    "class": label,
+                    "confidence": score,
+                    "severity": sev,
+                    "mask_area_pct": round(area_ratio * 100, 2),
+                    "bbox": [x1, y1, x2, y2],
+                    "polygon": polygon_pts,
+                }
+            )
+        except Exception:
+            logger.exception(
+                "Skipping malformed detection %s in prediction result", i
+            )
+            continue
 
     cv2.addWeighted(overlay, 0.38, annotated, 0.62, 0, annotated)
 
@@ -633,7 +717,8 @@ async def health():
     database_ok = await run_in_threadpool(check_database)
     return {
         "status": "ok" if database_ok else "degraded",
-        "model_loaded": MODEL_PATH.exists(),
+        "model_loaded": MODEL_READY,
+        "model_backend": MODEL_BACKEND,
         "database": "connected" if database_ok else "unavailable",
         "database_engine": database_backend(),
         "storage": storage.provider_name,

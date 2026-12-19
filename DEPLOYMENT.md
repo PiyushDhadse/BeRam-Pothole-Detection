@@ -2,7 +2,7 @@
 
 Architecture:
 
-- **Backend (FastAPI + YOLO):** Render or Railway, built from the root `Dockerfile` (port from the injected `PORT`).
+- **Backend (FastAPI + YOLOv8-seg via ONNX Runtime):** Render or Railway, built from the root `Dockerfile` (port from the injected `PORT`).
 - **Frontend (Next.js):** Vercel native Next.js builder, configured from `beram/`.
 - **Database:** PostgreSQL (`DATABASE_URL`) for reports, photo/video metadata, scan sessions, and processing jobs. Local development defaults to SQLite at `<BERAM_DATA_DIR>/beram.db`.
 - **Media storage:** Supabase Storage private bucket (`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_STORAGE_BUCKET=road-media`) for photos, videos, frames, and report images. Without Supabase env vars, local development falls back to database blobs + local report image cache.
@@ -31,7 +31,7 @@ Architecture:
    - **Settings → Deploy → Healthcheck Path:** `/health`
    - Optional service variables: `LOG_LEVEL=INFO`, `MAX_UPLOAD_BYTES`, `MAX_IMAGE_PIXELS`, `DUPLICATE_DISTANCE_M`, `DUPLICATE_WINDOW_S`.
 7. Deploy and verify:
-   - `https://<railway-domain>/health` → `{"status":"ok","model_loaded":true,"database":"connected","storage":"supabase"}`
+   - `https://<railway-domain>/health` → `{"status":"ok","model_loaded":true,"model_backend":"onnx","database":"connected","storage":"supabase","device":"cpu"}`
    - `https://<railway-domain>/docs` → FastAPI docs
    - `https://<railway-domain>/reports` → `{"reports":[...]}`
 
@@ -47,8 +47,18 @@ The same root `Dockerfile` also works on Render:
 - Add a Render PostgreSQL database (or Neon/Supabase) and set `DATABASE_URL` in the web service's Environment Variables.
 - Add Supabase Storage env vars (`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_STORAGE_BUCKET=road-media`) to the Render backend service. Keep the service-role key backend-only.
 - A Render Disk mounted at `/app/data` is optional: needed only for SQLite fallback / local report-image cache, not for PostgreSQL data or Supabase media.
-- Trigger **Clear build cache & deploy** after pulling dependency changes (now includes SQLAlchemy and psycopg).
+- Trigger **Clear build cache & deploy** after pulling dependency changes (Runtime packages are now ONNX Runtime instead of Ultralytics/PyTorch, plus SQLAlchemy/psycopg).
 - If the build previously installed a broken OpenCV, trigger **Clear build cache & deploy** after pulling the updated `requirements.txt`.
+
+#### Render free-tier memory notes (512 MB limit)
+
+The backend previously exceeded Render's memory limit because importing PyTorch/Ultralytics plus a CPU segmentation prediction peaked around 600-900 MB. Runtime inference now uses `onnxruntime` with the exported `backend/models/best.onnx` (tracked in git), and never imports PyTorch/Ultralytics unless the ONNX file is missing. Local measurements after prediction are ~175-180 MB RSS for both 640x480 live frames and full-size images.
+
+- `BERAM_PRIVACY_BLUR` is **off by default**. OpenCV 4.11's Haar cascade face/plate detector allocates ~150-300 MB on first use; enable `BERAM_PRIVACY_BLUR=1` only on hosts with more than 1 GB RAM.
+- `MAX_IMAGE_PIXELS` defaults to `16_000_000` so very large uploads cannot allocate huge decode/annotation copies.
+- Prediction processing is serialized to prevent concurrent requests from stacking memory spikes.
+- `BERAM_ORT_THREADS` (default `2`) and `BERAM_CV_THREADS` (default `1`) can tune CPU use.
+- Keep the service at **1 instance** and set Health Check Path to `/health`; after deploy, `/health` should report `"model_backend":"onnx"` and `"device":"cpu"`.
 
 ## Database schema
 
@@ -73,7 +83,7 @@ Media API currently exposed:
 - `POST /media` — multipart upload (`file`, optional `kind=image|video|frame`, `source`, `scan_session_id`, `sequence_number`); uploads bytes to Supabase Storage (`frames/`, `images/`, `videos/`) and stores metadata in `media_assets`, returning a `/media/<id>` URL.
 - `GET /media/<id>` — redirects to a short-lived Supabase signed URL (or serves local DB blob fallback).
 - `GET /static/reports/<file>` — redirects to a signed Supabase URL for report JPEGs, with DB/legacy file fallback.
-- `GET /health` — includes `"database":"connected"` and `"storage":"supabase"` (or `"database"` when Supabase Storage is not configured).
+- `GET /health` — includes `"model_backend":"onnx"`, `"database":"connected"`, `"device":"cpu"`, and `"storage":"supabase"` (or `"database"` when Supabase Storage is not configured).
 
 Supabase Storage free tier note: keep the bucket private, auto-delete raw frames after processing, and avoid retaining full video streams to stay within the free storage/egress limits.
 
@@ -131,7 +141,8 @@ docker run --rm -p 3000:3000 beram-web
 
 ## Notes
 
-- `requirements.txt` pins `opencv-python==4.11.0.86` (4.x). OpenCV 5.x removed `cv2.CascadeClassifier`/`cv2.data`, and installing `opencv-python-headless` alongside ultralytics' required `opencv-python` corrupts the shared `cv2` package.
+- `requirements.txt` pins `opencv-python==4.11.0.86` (4.x) and `onnxruntime==1.32.0`. OpenCV 5.x removed `cv2.CascadeClassifier`/`cv2.data`, and installing `opencv-python-headless` alongside `opencv-python` corrupts the shared `cv2` package.
+- Training and ONNX export dependencies (`ultralytics`, `onnx`, `onnxslim`) live in `requirements-training.txt` and are not needed on Render. Export `backend/models/best.onnx` at `imgsz=640` after retraining `best.pt`.
 - `SQLAlchemy==2.0.36` + `psycopg[binary]==3.2.3` provide the database layer for both SQLite and PostgreSQL.
 - `beram/.env.local` is excluded from Docker builds by `beram/.dockerignore`; production config comes from build args/environment variables.
 - The backend CORS policy allows all origins and supports cross-origin WebSockets, so the Vercel frontend can call the Railway backend domain directly.

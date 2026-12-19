@@ -7,9 +7,12 @@ psycopg[binary]==3.2.3
 requests==2.34.2
 # Keep exactly one OpenCV distribution pinned to 4.x:
 # - OpenCV 5.x removed cv2.CascadeClassifier and cv2.data (used for privacy blur).
-# - ultralytics requires opencv-python, so do NOT also install opencv-python-headless
-#   (both ship the same cv2 package and overwrite each other).
+# - ultralytics (training only) requires opencv-python, so do NOT also install
+#   opencv-python-headless (both ship the same cv2 package and overwrite each other).
 opencv-python==4.11.0.86
-ultralytics==8.4.243
 numpy==2.2.2
 pydantic==2.10.5
+# CPU inference runtime for backend/models/best.onnx.
+# Avoids importing PyTorch/Ultralytics at serving time, keeping RSS ~130-180 MB
+# during prediction on Render's 512 MB free instance.
+onnxruntime==1.32.0

@@ -11,13 +11,15 @@ env/
 !.env.example
 .pytest_cache/
 
-# Machine Learning & Datasets (Keep best.pt and required training visuals)
+# Machine Learning & Datasets (Keep the trained PyTorch + ONNX models and required training visuals)
 datasets/
 raw_videos/
 temp_frames/
 *.zip
 *.tar.gz
 *.onnx
+# Runtime inference uses the exported ONNX model (see requirements.txt); keep it tracked.
+!backend/models/best.onnx
 *.tflite
 .ipynb_checkpoints/
 runs/detect/
