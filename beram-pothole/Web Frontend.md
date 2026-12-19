@@ -30,6 +30,8 @@ Implementation root: `beram/` within the snapshot. Key entry points: [dashboard 
 - **Photo / Video:** sends an image once; videos are sampled every 1.5 seconds up to 25 frames.
 - **Rear Cam / Webcam:** captures JPEG frames every 1.5 seconds. Laptop camera use is disabled until explicitly enabled in the page.
 
+Live predictions display pothole and crack counts, frame-level severity, the latest detections, and the annotated preview.
+
 The scanner requests geolocation when starting camera or media processing. GPS is optional; without coordinates detections still return, but the backend does not create map reports. An in-flight guard prevents overlapping camera-frame requests.
 
 ## Data access and realtime state

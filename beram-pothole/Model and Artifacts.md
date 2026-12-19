@@ -11,8 +11,8 @@ tags:
 
 ## Inference path
 
-- Weights: [backend/models/best.pt](<Project Files/BeRAM Pothole Detector/backend/models/best.pt>) (about 23.8 MB in the source inventory).
-- Runtime: Ultralytics YOLO segmentation with OpenCV/NumPy preprocessing and annotation.
+- Runtime weights: [backend/models/best.onnx](<Project Files/BeRAM Pothole Detector/backend/models/best.onnx>) at 640x640 input.
+- Runtime: ONNX Runtime segmentation with OpenCV/NumPy letterboxing and Ultralytics-compatible postprocessing.
 - The backend expects detections for road-damage classes such as potholes/cracks; actual labels and model quality depend on the supplied weights.
 - The request `conf` parameter defaults to `0.35`.
 - Per-detection results include class, confidence, pixel-space bounding box, normalized polygon (when a usable mask exists), mask-area percentage, and severity.
@@ -39,7 +39,8 @@ OpenCV Haar cascades attempt to locate faces and Russian-format license plates. 
 - [confusion_matrix.png](<Project Files/BeRAM Pothole Detector/backend/ml_training/confusion_matrix.png>)
 - [results.png](<Project Files/BeRAM Pothole Detector/backend/ml_training/results.png>)
 - [val_predictions.jpg](<Project Files/BeRAM Pothole Detector/backend/ml_training/val_predictions.jpg>)
-- [best.pt](<Project Files/BeRAM Pothole Detector/backend/models/best.pt>) — trained weights used at runtime.
-- Runtime report output is written to `backend/reports.json` and `backend/static/reports/`; those paths may be created/modified when the backend runs.
+- [best.onnx](<Project Files/BeRAM Pothole Detector/backend/models/best.onnx>) — runtime segmentation model.
+- [best.pt](<Project Files/BeRAM Pothole Detector/backend/models/best.pt>) — optional source/training weights.
+- Runtime report records are stored in PostgreSQL or SQLite; report images are stored in Supabase, DB blobs, or legacy local files.
 
 The repository snapshot also includes local generated caches and installed dependencies. See [[Project File Index]] and [[Snapshot Notes]].

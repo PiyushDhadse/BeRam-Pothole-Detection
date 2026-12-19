@@ -14,9 +14,10 @@ The copied tree is located at `Project Files/BeRAM Pothole Detector/`.
 
 | Path | Responsibility |
 |---|---|
-| `README.md` | Empty in the source worktree at snapshot time. |
+| `README.md` | Project overview, local setup, API summary, and configuration. |
 | [requirements.txt](<Project Files/BeRAM Pothole Detector/requirements.txt>) | Pinned Python runtime dependencies. |
-| [dockerfile](<Project Files/BeRAM Pothole Detector/dockerfile>) | API container build/run definition (lowercase filename). |
+| [Dockerfile](<Project Files/BeRAM Pothole Detector/Dockerfile>) | API container build/run definition. |
+| [DEPLOYMENT.md](<Project Files/BeRAM Pothole Detector/DEPLOYMENT.md>) | Railway, Render, Vercel, database, and Storage deployment guidance. |
 | [.gitignore](<Project Files/BeRAM Pothole Detector/.gitignore>) | Python, ML/data, mobile, editor, and generated report-data ignore rules. |
 | [test_road.jpg](<Project Files/BeRAM Pothole Detector/test_road.jpg>) | Sample road image. |
 | `.venv/` | Captured local Python virtual environment (ignored/generated). |
@@ -30,10 +31,14 @@ The copied tree is located at `Project Files/BeRAM Pothole Detector/`.
 | [backend/main.py](<Project Files/BeRAM Pothole Detector/backend/main.py>) | FastAPI routes, model startup/inference, validation, annotation, report persistence, duplicate detection, and WebSocket broadcast. |
 | `backend/__pycache__/` | Captured Python bytecode cache. |
 | [beram/backend/main.py](<Project Files/BeRAM Pothole Detector/beram/backend/main.py>), `beram/backend/__init__.py`, `__main__.py` | Compatibility package and Uvicorn entry point for launching the root API from the web-client directory; `main.py` re-exports the root app. |
-| [backend/models/best.pt](<Project Files/BeRAM Pothole Detector/backend/models/best.pt>) | Inference weights. |
+| [backend/models/best.onnx](<Project Files/BeRAM Pothole Detector/backend/models/best.onnx>) | ONNX Runtime inference model. |
+| [backend/models/best.pt](<Project Files/BeRAM Pothole Detector/backend/models/best.pt>) | Optional PyTorch/training source weights. |
+| [backend/inference.py](<Project Files/BeRAM Pothole Detector/backend/inference.py>) | ONNX preprocessing and segmentation postprocessing. |
+| [backend/database.py](<Project Files/BeRAM Pothole Detector/backend/database.py>) | SQLAlchemy models, migrations, and report/media repositories. |
+| [backend/storage.py](<Project Files/BeRAM Pothole Detector/backend/storage.py>) | Supabase Storage client. |
 | `backend/ml_training/` | Confusion matrix, training results, and validation prediction visual. |
-| `backend/static/` | Static serving root; generated report images are under `backend/static/reports/` and ignored by Git. |
-| `backend/reports.json` | Runtime report store; ignored by Git and created/updated by the API. |
+| `backend/static/` | Legacy static/report-image serving root. |
+| `backend/beram.db` | Default local SQLite database, if enabled and `BERAM_DATA_DIR` is unset. |
 | `backend/dashboard/index.html` | Tracked in repository history but deleted in the current worktree; not present in the snapshot. |
 | `backend/mobile/` | No files were present during the inventory. |
 
@@ -42,7 +47,7 @@ The copied tree is located at `Project Files/BeRAM Pothole Detector/`.
 | Path | Responsibility |
 |---|---|
 | `package.json`, `package-lock.json` | Next.js scripts and locked npm dependencies. |
-| [README.md](<Project Files/BeRAM Pothole Detector/beram/README.md>) | Next.js create-next-app starter guide. |
+| [README.md](<Project Files/BeRAM Pothole Detector/beram/README.md>) | Web-client pages, scripts, and environment variables. |
 | `AGENTS.md` | Project-specific guidance for coding agents. |
 | `eslint.config.mjs`, `jsconfig.json`, `next.config.mjs` | Lint, JavaScript project/alias, and Next.js configuration. |
 | [.env.local](<Project Files/BeRAM Pothole Detector/beram/.env.local>) | Local frontend environment configuration; copied, but values are not documented here. |

@@ -13,7 +13,7 @@ tags:
 
 - Python 3.11 is used by the supplied Dockerfile.
 - Node.js/npm for the Next.js client.
-- The model file `backend/models/best.pt`.
+- The ONNX model file `backend/models/best.onnx`.
 
 ## Start the API
 
@@ -50,7 +50,9 @@ The repository root is the canonical API working directory. A compatibility pack
 | `NEXT_PUBLIC_WS_URL` | Web | Derived from API base URL; optional explicit WebSocket URL. |
 | `NEXT_PUBLIC_DEFAULT_CONF` | Web | `0.35`; scanner model confidence threshold, constrained to `(0, 1]`. |
 | `MAX_UPLOAD_BYTES` | API | `26214400` bytes (25 MiB). |
-| `MAX_IMAGE_PIXELS` | API | `40000000`. |
+| `MAX_IMAGE_PIXELS` | API | `16000000`. |
+| `DATABASE_URL` | API | PostgreSQL URL; unset uses SQLite. |
+| `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` | API | Private Supabase Storage configuration. |
 | `DUPLICATE_DISTANCE_M` | API | `10.0` metres. |
 | `DUPLICATE_WINDOW_S` | API | `30.0` seconds. |
 | `LOG_LEVEL` | API | `INFO`. |
@@ -74,7 +76,7 @@ The API container does not build or serve the Next.js web app. Confirm that the 
 
 - **Frontend cannot reach API:** ensure the API is listening at the configured base URL; a phone cannot use its own `localhost` to reach a different host.
 - **Camera/GPS unavailable:** use HTTPS or localhost and grant browser permissions; desktop camera use requires enabling it in the scanner UI.
-- **Model startup failure:** verify `backend/models/best.pt` exists and Python dependencies installed successfully.
+- **Model startup failure:** verify `backend/models/best.onnx` exists and ONNX Runtime is installed.
 - **No map pins:** reports are persisted only when a detection and both GPS coordinates are present; confirm the scanner has a GPS fix.
 - **No dashboard HTML at API root:** current snapshot lacks `backend/dashboard/index.html`; the FastAPI route intentionally responds with JSON when that file is absent. The Next.js dashboard is served separately.
 

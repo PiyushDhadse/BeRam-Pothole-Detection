@@ -17,11 +17,13 @@ Implementation: [backend/main.py](<Project Files/BeRAM Pothole Detector/backend/
 |---|---|
 | `GET /` | Serves `backend/dashboard/index.html` when present; otherwise returns a JSON service-status response with health/docs paths. |
 | `GET /health` | Returns `status` and whether the model-weight path exists. |
-| `GET /reports` | Returns `{"reports":[...]}` from the local JSON store. |
-| `DELETE /reports` | Clears the report list, attempts to remove stored report JPEGs, and broadcasts `reset`. Image-removal failures are logged. |
+| `GET /reports` | Returns `{"reports":[...]}` from SQLAlchemy-backed persistence. |
+| `DELETE /reports` | Clears database reports and media, removes stored report images, and broadcasts `reset`. |
 | `POST /predict` | Accepts multipart image input, runs segmentation, returns detections and annotated-image data, and optionally persists a GPS report. |
 | `WS /ws` | Accepts clients and broadcasts report/reset events. |
-| `/static/...` | Serves files from `backend/static`. |
+| `POST /media` | Uploads image, video, or frame metadata and bytes. |
+| `GET /media/{id}` | Redirects/streams a media asset. |
+| `/static/reports/...` | Resolves report images through Supabase, DB blobs, or legacy disk files. |
 
 Interactive API documentation is exposed by FastAPI at `/docs` when the service is running.
 Request validation errors are formatted as `{"error":"..."}` with HTTP 422.
@@ -62,21 +64,21 @@ Default limits are 25 MiB per uploaded file and 40,000,000 decoded pixels. They 
 }
 ```
 
-`report` is null when no GPS report is created. Detection `bbox` values are pixel coordinates; polygon points are normalized to image width/height.
+`report` is null when no GPS report is created. Detection `bbox` and `polygon` values use original image-pixel coordinates.
 
 ## Report schema
 
-Persisted/broadcast report fields are `id`, `type`, `severity`, `confidence`, `detections_count`, `latitude`, `longitude`, `timestamp`, `epoch`, and `image_url`. The report uses the highest severity (then confidence) among the frame's detections as its primary class/severity.
+Persisted/broadcast report fields include `id`, `type`, `severity`, `confidence`, `detections_count`, `pothole_count`, `crack_count`, `frame_severity`, `latitude`, `longitude`, `timestamp`, `epoch`, and `image_url`. The report uses the highest severity (then confidence) among the frame's detections as its primary class/severity.
 
 Duplicate detection compares matching classes against at most the latest 50 reports. Defaults are within 10 metres and 30 seconds; `DUPLICATE_DISTANCE_M` and `DUPLICATE_WINDOW_S` override these thresholds.
 
-On load, report entries are normalized/sanitized for coordinates, type, severity, confidence, ID, timestamp, epoch, count, and image URL. `DELETE /reports` clears the JSON list and attempts to remove image files from `backend/static/reports/`.
+Database rows are serialized into the report shape above. Legacy `reports.json` entries are imported once when a database is initialized. `DELETE /reports` clears SQL reports and removes associated media or local image artifacts.
 
 ## Operational behavior
 
-- The segmentation model is initialized from `backend/models/best.pt` on module import; the application raises a clear `FileNotFoundError` if weights are missing.
+- The segmentation model is initialized from `backend/models/best.onnx`; the application records model-unavailable status if ONNX loading fails.
 - Image prediction runs in a worker thread and is protected by a process-local model lock.
-- Report reads/writes use a process-local lock and atomic JSON replacement.
+- Report reads/writes use SQLAlchemy sessions and a process-local report lock.
 - Current CORS middleware allows all origins and does not allow credentials.
 
 See [[System Architecture]] for the request sequence and [[Operations and Configuration]] for startup.

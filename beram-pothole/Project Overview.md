@@ -25,19 +25,20 @@ BeRAM detects road potholes and cracks in images or sampled video, optionally at
 |---|---|
 | Web | Next.js 16.5.3 App Router, React 19.3.1, Tailwind CSS 4.3.3, Leaflet 1.9.4 |
 | API | FastAPI 0.115.6, Uvicorn 0.34.0 |
-| Vision | Ultralytics 8.4.243, OpenCV 4.11.0.86, NumPy 2.2.2 |
-| Persistence | JSON report file plus annotated JPEGs on local disk |
+| Vision | ONNX Runtime 1.32.0 YOLOv8-seg, OpenCV 4.11.0.86, NumPy 2.2.2 |
+| Persistence | PostgreSQL or SQLite through SQLAlchemy; Supabase Storage or database blob fallback |
 | Live updates | WebSocket messages broadcast by the API |
 
 ## Scope and known boundaries
 
-- Model weights are expected at `backend/models/best.pt`; they are loaded when the backend module starts.
-- Reports are local filesystem data, not a database or durable distributed store.
+- Model weights are expected at `backend/models/best.onnx`; they are loaded with ONNX Runtime when the backend module starts.
+- PostgreSQL is the production report source of truth. SQLite is the local fallback.
 - A detection without both GPS coordinates is returned to the caller but is not saved as a map report.
 - The front end's default API endpoint is `http://localhost:8000`; a phone accessing a separate machine needs a reachable backend URL and secure browser context for camera/GPS.
 - In the current worktree snapshot, `backend/dashboard/index.html` is absent. The API root route therefore returns its JSON fallback instead of that dashboard file; the Next.js app is the separate web interface.
 - The user-provided reference names `Header.tsx`; the copied source contains `beram/src/components/Header.js`. No `Header.tsx` file was present in the inspected project tree.
-- The root `README.md` is empty. The front-end README is the unmodified create-next-app starter guide.
+- The root `README.md` documents local setup, API routes, and deployment entry points.
+- The front-end README documents the dashboard/scanner application and environment variables.
 
 ## Related notes
 

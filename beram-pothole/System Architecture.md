@@ -17,13 +17,15 @@ flowchart LR
     dashboard["Next.js dashboard /"]
     api["FastAPI service"]
     vision["OpenCV decode + YOLO segmentation"]
-    files["reports.json + annotated JPEGs"]
+    data["PostgreSQL / SQLite"]
+    media["Supabase Storage / DB blobs"]
     ws["WebSocket /ws"]
     map["Leaflet map + report feed"]
     scanner -->|"multipart POST /predict"| api
     api --> vision
     vision -->|"detections + preview"| scanner
-    api -->|"GPS report persistence"| files
+    api -->|"GPS report persistence"| data
+    api -->|"report and media objects"| media
     api -->|"new_report / reset"| ws
     dashboard -->|"GET /reports"| api
     dashboard -->|"connect /ws"| ws
@@ -36,19 +38,18 @@ flowchart LR
 1. The scanner obtains an image from an upload, a video frame, or a camera frame. GPS is optional and is attached only when a current coordinate pair is available.
 2. The browser sends `file`, `conf`, and (when available) `latitude`, `longitude`, and `timestamp` as multipart form data to `POST /predict`.
 3. FastAPI validates the confidence, paired coordinates, upload byte limit, image decode, and pixel limit. The file is decoded to a BGR image with OpenCV.
-4. Haar cascades blur detected faces and license plates on a copy used for the rendered annotation. YOLO runs on the original decoded image; therefore this redaction applies to the returned/stored annotation, not to the model input.
-5. Each usable model result is converted into a class, confidence, bounding box, normalized segmentation polygon, mask-area percentage, and severity. An annotated JPEG is returned as base64.
-6. If at least one detection and valid GPS coordinates are present, the highest-severity detection becomes the primary report. A same-class report within the configured distance/time window is skipped; otherwise an ID, JSON entry, and annotated JPEG are saved.
+4. ONNX Runtime runs segmentation on a 640x640 letterboxed copy of the original decoded image. The privacy blur cascade is disabled by default and, when enabled, only affects the rendered/stored annotation.
+5. Each usable model result is converted into a class, confidence, original-pixel bounding box, original-pixel segmentation polygon, mask-area percentage, and severity. The response also includes pothole/crack counts and frame-level severity.
+6. If at least one detection and valid GPS coordinates are present, the highest-severity detection becomes the primary report. A same-class report within the configured distance/time window is skipped; otherwise an SQL report and annotated JPEG/media asset are saved.
 7. The API broadcasts `new_report` after a successful save. Dashboard clients also load the current report list with `GET /reports`; WebSocket messages update the feed and map without a manual refresh.
-8. Clearing reports calls `DELETE /reports`, writes an empty report list, attempts to remove stored report JPEGs, and broadcasts `reset`. Image deletion failures are logged and do not change the cleared-list response.
+8. Clearing reports calls `DELETE /reports`, removes reports/media references and associated images, and broadcasts `reset`. Storage deletion failures are logged and do not change the cleared-list response.
 
 ## Persistence and concurrency
 
-- `backend/reports.json` stores report objects.
-- `backend/static/reports/<id>.jpg` stores report images, served below `/static`.
-- The report JSON is replaced atomically from a temporary file. A process-local lock protects report reads/writes; a separate lock serializes model prediction.
-- Report loading sanitizes legacy or malformed entries into the expected basic report shape before returning them.
-- This is single-process local persistence. There is no database migration, cross-process coordination, or automatic image-retention policy in the inspected implementation.
+- `reports` stores GPS report records; `media_assets` stores image/video/frame metadata and blob or storage references.
+- PostgreSQL is used when `DATABASE_URL` is set. Otherwise SQLite is stored below `BERAM_DATA_DIR` or `backend/beram.db`.
+- Supabase Storage holds private media objects when configured. Database blob columns and legacy local files provide fallbacks.
+- SQLAlchemy session operations protect database writes; a process-local lock also serializes ONNX predictions and report creation.
 
 ## Realtime protocol
 

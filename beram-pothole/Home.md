@@ -10,7 +10,7 @@ tags:
 # BeRAM Pothole & Crack Detection
 
 > [!summary] Project
-> BeRAM is a road-damage monitoring prototype: a Next.js client captures or uploads road imagery, a FastAPI service runs YOLO segmentation, and GPS-tagged reports appear on a live Leaflet dashboard.
+> BeRAM is a road-damage monitoring application: a Next.js client captures or uploads road imagery, a FastAPI service runs ONNX YOLOv8-seg inference, and GPS-tagged reports are persisted through PostgreSQL/SQLite and displayed on a live Leaflet dashboard.
 
 ## Knowledge graph
 

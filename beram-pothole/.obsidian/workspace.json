@@ -13,12 +13,12 @@
             "state": {
               "type": "markdown",
               "state": {
-                "file": "Home.md",
+                "file": "Operations and Configuration.md",
                 "mode": "preview",
                 "source": false
               },
               "icon": "lucide-file",
-              "title": "Home"
+              "title": "Operations and Configuration"
             }
           }
         ]
@@ -99,6 +99,7 @@
             "state": {
               "type": "backlink",
               "state": {
+                "file": "Operations and Configuration.md",
                 "collapseAll": true,
                 "extraContext": false,
                 "sortOrder": "alphabetical",
@@ -167,13 +168,11 @@
               "title": "Outline"
             }
           }
-        ],
-        "currentTab": 4
+        ]
       }
     ],
     "direction": "horizontal",
-    "width": 300,
-    "collapsed": true
+    "width": 300
   },
   "left-ribbon": {
     "hiddenItems": {
@@ -186,11 +185,15 @@
       "bases:Create new base": false
     }
   },
-  "active": "e8d4c99a0544c661",
+  "active": "33533e74f3f308cb",
   "lastOpenFiles": [
+    "create a link.md",
+    "Home.md",
+    "Operations and Configuration.md",
+    "Backend API.md",
+    "System Architecture.md",
     "Welcome.md",
     "Project Overview.md",
-    "Home.md",
     "Untitled.canvas",
     "Project Files/BeRAM Pothole Detector/beram/node_modules/has-symbols/test/shams/get-own-property-symbols.js",
     "Project Files/BeRAM Pothole Detector/beram/node_modules/has-symbols/test/shams/core-js.js",
@@ -214,11 +217,8 @@
     "Project Files/BeRAM Pothole Detector/beram/node_modules/@babel/types/README.md",
     "Snapshot Notes.md",
     "Project File Index.md",
-    "Operations and Configuration.md",
     "Model and Artifacts.md",
     "Web Frontend.md",
-    "Backend API.md",
-    "System Architecture.md",
     "Project Files/BeRAM Pothole Detector/beram/node_modules/zod-validation-error/README.v3.md",
     "Project Files/BeRAM Pothole Detector/beram/node_modules/zod-validation-error/README.md",
     "Project Files/BeRAM Pothole Detector/beram/node_modules/zod/README.md",

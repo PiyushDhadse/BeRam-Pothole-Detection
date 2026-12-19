@@ -1,36 +1,40 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://github.com/vercel/next.js/tree/canary/packages/create-next-app).
+# BeRAM Web Client
 
-## Getting Started
+This directory contains the Next.js dashboard and road-damage scanner for BeRAM.
 
-First, run the development server:
+## Pages
 
-```bash
+- `/` — live report dashboard with totals, recent reports, Leaflet map, and report clearing
+- `/scan` — photo, video, rear-camera, webcam, and phone-pairing workflows
+
+## Development
+
+From this directory:
+
+```powershell
+npm ci
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open `http://localhost:3000`. The default API target is `http://localhost:8000`.
 
-You can start editing the page by modifying `app/page.js`. The page auto-updates as you edit the file.
+## Scripts
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+| Command | Purpose |
+|---|---|
+| `npm run dev` | Start Next.js development mode |
+| `npm run build` | Create a production build |
+| `npm start` | Serve the production build |
+| `npm run lint` | Run ESLint |
 
-## Learn More
+## Environment
 
-To learn more about Next.js, take a look at the following resources:
+| Variable | Default | Purpose |
+|---|---|---|
+| `NEXT_PUBLIC_API_URL` | `http://localhost:8000` locally | FastAPI HTTP base URL |
+| `NEXT_PUBLIC_WS_URL` | Derived from API URL | Optional WebSocket URL |
+| `NEXT_PUBLIC_DEFAULT_CONF` | `0.35` | Prediction confidence threshold |
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+Production builds can provide a Render/Railway API URL through `NEXT_PUBLIC_API_URL` and a matching `wss://` URL through `NEXT_PUBLIC_WS_URL`. Rebuild after changing `NEXT_PUBLIC_*` values.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Camera and geolocation features require HTTPS or a loopback origin. In deployed environments, open `/scan` on a phone and grant camera/GPS permissions.

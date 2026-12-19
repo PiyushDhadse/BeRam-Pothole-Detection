@@ -1,5 +1,5 @@
-This is your new *vault*.
+# Welcome to BeRAM
 
-Make a note of something, [[create a link]], or try [the Importer](obsidian://show-plugin?id=obsidian-importer)!
+BeRAM is a full-stack pothole and crack detection project using Next.js, FastAPI, ONNX Runtime, PostgreSQL/SQLite, and Supabase Storage.
 
-When you're ready, delete this note and make the vault your own.
+Start with [[Home]], [[Project Overview]], or [[Operations and Configuration]].
