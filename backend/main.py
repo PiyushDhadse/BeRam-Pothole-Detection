@@ -42,6 +42,7 @@ from backend.database import (
     create_media_asset,
     create_report_with_image,
     create_report_with_storage,
+    database_backend,
     get_media_by_storage_key,
     get_media_payload,
     get_scan_session,
@@ -615,6 +616,7 @@ async def health():
         "status": "ok" if database_ok else "degraded",
         "model_loaded": MODEL_PATH.exists(),
         "database": "connected" if database_ok else "unavailable",
+        "database_engine": database_backend(),
         "storage": storage.provider_name,
     }
 

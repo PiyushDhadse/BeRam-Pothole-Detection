@@ -5,9 +5,10 @@ so local development works without configuration. In production, set
 ``DATABASE_URL`` to a PostgreSQL connection string (Neon, Supabase, Render,
 Railway, etc.) and the same schema is created there automatically.
 
-The media table stores binary photos/videos/frames in the database. Report
-images are also cached on local disk for backward compatibility with legacy
-``/static/reports/*`` URLs, but the database is the source of truth.
+The media table stores binary photos/videos/frames in the database only when
+Supabase Storage is not configured. When Supabase env vars are present, binary
+media lives in the private bucket and ``media_assets`` stores metadata plus the
+object path. Report images are cached locally only in fallback mode.
 """
 
 from __future__ import annotations
@@ -63,22 +64,94 @@ def _to_iso(value: Optional[datetime]) -> Optional[str]:
     return value.astimezone(timezone.utc).isoformat()
 
 
+def _strip_url_quotes(raw_url: str) -> str:
+    url = raw_url.strip()
+    if len(url) >= 2 and url[0] == url[-1] and url[0] in ("'", '"'):
+        return url[1:-1].strip()
+    return url
+
+
 def normalize_database_url(raw_url: Optional[str]) -> Optional[str]:
-    """Normalize common PostgreSQL URLs to the installed psycopg (v3) driver."""
+    """Normalize common PostgreSQL URLs to the installed psycopg (v3) driver.
+
+    Also tolerates values pasted from dashboards with surrounding quotes and
+    passwords that contain an unescaped ``@`` (SQLAlchemy otherwise treats the
+    text after the first ``@`` as part of the hostname, causing DNS failures).
+    """
     if not raw_url or not raw_url.strip():
         return None
-    url = raw_url.strip()
+    url = _strip_url_quotes(raw_url)
     if url.startswith("postgres://"):
-        return "postgresql+psycopg://" + url[len("postgres://") :]
-    if url.startswith("postgresql://"):
-        return "postgresql+psycopg://" + url[len("postgresql://") :]
+        url = "postgresql+psycopg://" + url[len("postgres://") :]
+    elif url.startswith("postgresql://"):
+        url = "postgresql+psycopg://" + url[len("postgresql://") :]
+
+    if url.startswith("postgresql"):
+        try:
+            parsed = make_url(url)
+        except Exception:
+            parsed = None
+        host = parsed.host if parsed is not None else None
+        if host and "@" in host and "://" in url:
+            scheme, rest = url.split("://", 1)
+            userinfo, host_part = rest.rsplit("@", 1)
+            if ":" in userinfo:
+                username, password = userinfo.split(":", 1)
+                password = password.replace("@", "%40")
+                url = f"{scheme}://{username}:{password}@{host_part}"
     return url
+
+
+def _validate_database_url(url: str) -> None:
+    if not url.startswith("postgres"):
+        return
+    try:
+        parsed = make_url(url)
+    except Exception as exc:
+        raise ValueError(
+            "DATABASE_URL is not a valid PostgreSQL connection string"
+        ) from exc
+
+    raw_lower = url.lower()
+    host = (parsed.host or "").strip()
+    if "[your-password]" in raw_lower or "<password>" in raw_lower:
+        raise ValueError(
+            "DATABASE_URL still contains a password placeholder; replace it "
+            "with your database password (URL-encoded if it has special characters)."
+        )
+    if (
+        not host
+        or any(marker in host for marker in ("<", ">", "{", "}", " "))
+        or "session-pooler-host" in host.lower()
+        or "region" in host.lower()
+        or host.lower().startswith("your-")
+    ):
+        raise ValueError(
+            "DATABASE_URL host looks like a placeholder "
+            f"({host or 'missing'}). Copy the exact Session pooler URI from "
+            "Supabase Dashboard -> Connect."
+        )
+    if host.endswith(".supabase.co") and host.startswith("db."):
+        logger.warning(
+            "DATABASE_URL uses Supabase direct host %s; Render may not reach "
+            "IPv6-only direct database hosts. Prefer the Session pooler URI.",
+            host,
+        )
 
 
 DATABASE_URL = (
     normalize_database_url(os.environ.get("DATABASE_URL"))
     or f"sqlite:///{SQLITE_DB_PATH.resolve().as_posix()}"
 )
+_validate_database_url(DATABASE_URL)
+
+
+def database_backend() -> str:
+    """Return the active SQLAlchemy backend without exposing credentials."""
+    try:
+        return make_url(DATABASE_URL).get_backend_name()
+    except Exception:
+        return "unknown"
 
 
 def _ensure_sqlite_parent(url: str) -> None:
