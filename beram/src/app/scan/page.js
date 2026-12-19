@@ -18,13 +18,32 @@ import {
   Upload,
 } from "lucide-react";
 import { predictImage } from "@/lib/api";
-import { DEFAULT_CONFIDENCE } from "@/lib/config";
+import { DEFAULT_CONFIDENCE, resolveSeverityStyle } from "@/lib/config";
+
+const LIVE_SCAN_INTERVAL_MS = 400;
 
 function isVideoFile(file) {
   if (typeof file.type === "string" && file.type.startsWith("video/")) {
     return true;
   }
   return /\.(mp4|m4v|mov|webm|ogv|avi|mkv)$/i.test(file.name || "");
+}
+
+function severityRank(severity) {
+  return { minor: 1, moderate: 2, severe: 3 }[severity] ?? 0;
+}
+
+function pickPrimaryDetection(detections) {
+  if (!Array.isArray(detections) || detections.length === 0) return null;
+  return detections.reduce((best, item) => {
+    if (!item) return best;
+    if (!best) return item;
+    const rankDiff = severityRank(item.severity) - severityRank(best.severity);
+    if (rankDiff !== 0) return rankDiff > 0 ? item : best;
+    return (Number(item.confidence) || 0) > (Number(best.confidence) || 0)
+      ? item
+      : best;
+  }, null);
 }
 
 function detectMobileClient() {
@@ -115,11 +134,11 @@ export default function ScanPage() {
   const timerRef = useRef(null);
   const inFlightRef = useRef(false);
   const cameraPendingRef = useRef(false);
+  const recordingRef = useRef(false);
   const coordsRef = useRef(null);
 
   const [isMobile, setIsMobile] = useState(false);
-  const [mode, setMode] = useState("media"); // "camera" | "media" | "pair"
-  const [allowLaptopCam, setAllowLaptopCam] = useState(false);
+  const [mode, setMode] = useState("camera"); // "camera" | "media" | "pair"
 
   const [cameraReady, setCameraReady] = useState(false);
   const [recording, setRecording] = useState(false);
@@ -141,7 +160,6 @@ export default function ScanPage() {
     const mobile = detectMobileClient();
     const timer = setTimeout(() => {
       setIsMobile(mobile);
-      setMode(mobile ? "camera" : "pair");
       if (typeof window !== "undefined") {
         setScanUrl(`${window.location.origin}/scan`);
       }
@@ -176,11 +194,11 @@ export default function ScanPage() {
   }, []);
 
   const stopLoop = useCallback(() => {
+    recordingRef.current = false;
     if (timerRef.current) {
       clearInterval(timerRef.current);
       timerRef.current = null;
     }
-    inFlightRef.current = false;
   }, []);
 
   const startGps = useCallback(() => {
@@ -251,22 +269,21 @@ export default function ScanPage() {
     }));
 
     if (data.report_created) {
-      setStatusMsg("New damage report logged & pushed to dashboard.");
+      const savedSeverity = data.report?.severity || data.detections?.[0]?.severity;
+      setStatusMsg(
+        `New ${savedSeverity ? `${savedSeverity} ` : ""}damage report saved & pushed to dashboard.`
+      );
     } else if (data.duplicate_skipped) {
       setStatusMsg("Detection skipped (duplicate within 10m / 30s).");
     } else if ((data.detections || []).length > 0 && !activeCoords) {
-      setStatusMsg("Damage detected (no GPS fix attached).");
+      setStatusMsg("Damage detected — waiting for GPS fix before saving.");
     } else {
-      setStatusMsg("Frame analyzed.");
+      setStatusMsg("Scanning...");
     }
   }, []);
 
   const startCamera = useCallback(async () => {
     setCamError(null);
-    if (!isMobile && !allowLaptopCam) {
-      setCamError("Laptop webcam is disabled by default. Enable debug cam or use Phone Pair / Upload.");
-      return false;
-    }
     if (
       typeof navigator === "undefined" ||
       !navigator.mediaDevices ||
@@ -324,7 +341,7 @@ export default function ScanPage() {
       setCamError(err?.message || "Could not access camera.");
       return false;
     }
-  }, [allowLaptopCam, isMobile]);
+  }, [isMobile]);
 
   const captureAndSend = useCallback(async () => {
     if (inFlightRef.current) return;
@@ -346,13 +363,13 @@ export default function ScanPage() {
       ctx.drawImage(video, 0, 0, width, height);
 
       const blob = await new Promise((resolve) =>
-        canvas.toBlob((b) => resolve(b), "image/jpeg", 0.78)
+        canvas.toBlob((b) => resolve(b), "image/jpeg", 0.72)
       );
       if (!blob) {
         setStatusMsg("Could not capture a frame from the camera.");
         return;
       }
-      await sendBlobFrame(blob, `scan_${Date.now()}.jpg`);
+      await sendBlobFrame(blob, `live_${Date.now()}.jpg`);
     } catch (err) {
       setStatusMsg(err?.message || "Failed to send frame.");
     } finally {
@@ -367,13 +384,18 @@ export default function ScanPage() {
       const ok = await startCamera();
       if (!ok) return;
       stopLoop();
+      recordingRef.current = true;
       startGps();
       setRecording(true);
-      setStatusMsg("Recording active. Capturing frames every 1.5s...");
+      setStatusMsg(
+        coordsRef.current
+          ? "Live detection active — scan the road in front of you."
+          : "Live detection active — acquiring GPS fix for saved reports..."
+      );
       void captureAndSend();
       timerRef.current = setInterval(() => {
         void captureAndSend();
-      }, 1500);
+      }, LIVE_SCAN_INTERVAL_MS);
     } finally {
       cameraPendingRef.current = false;
     }
@@ -383,7 +405,7 @@ export default function ScanPage() {
     stopLoop();
     stopCamera();
     setRecording(false);
-    setStatusMsg("Recording paused.");
+    setStatusMsg("Live detection stopped.");
   };
 
   const handleMediaFile = async (e) => {
@@ -494,6 +516,11 @@ export default function ScanPage() {
     setMode(nextMode);
   };
 
+  const topDetection = pickPrimaryDetection(lastDetections);
+  const topDetectionStyle = topDetection
+    ? resolveSeverityStyle(topDetection.severity)
+    : null;
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-50 antialiased">
       <header className="flex items-center justify-between border-b border-slate-800 bg-slate-900 px-4 py-3">
@@ -506,7 +533,7 @@ export default function ScanPage() {
         </Link>
         <span className="inline-flex items-center gap-1.5 text-sm font-bold text-white">
           <Camera className="h-4 w-4 text-blue-400" />
-          Road Capture
+          Live Road Scan
         </span>
         <span className="rounded-full border border-slate-700 bg-slate-950 px-2.5 py-0.5 text-[11px] font-medium text-slate-300">
           {isMobile ? "PHONE" : "DESKTOP"}
@@ -549,7 +576,7 @@ export default function ScanPage() {
             }`}
           >
             <Camera className="h-3.5 w-3.5" />
-            {isMobile ? "Rear Cam" : "Webcam"}
+            Live Camera
           </button>
         </div>
 
@@ -626,36 +653,53 @@ export default function ScanPage() {
 
         {mode === "camera" && (
           <section className="space-y-3 rounded-xl border border-slate-800 bg-slate-900 p-4">
-            {!isMobile && !allowLaptopCam && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-700 bg-slate-950 p-3 text-xs text-slate-300">
-                <span>
-                  Laptop webcams are rarely useful for road potholes. Use{" "}
-                  <strong>Pair Phone</strong> or <strong>Photo / Video</strong> instead.
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setAllowLaptopCam(true)}
-                  className="rounded-lg bg-slate-800 px-3 py-1.5 font-semibold text-white hover:bg-slate-700"
-                >
-                  Enable Laptop Cam Anyway
-                </button>
-              </div>
-            )}
+            <p className="text-xs text-slate-300">
+              Point your camera at the road. Potholes and cracks are outlined live on screen, then
+              saved with GPS location, annotated frame and severity to the database.
+            </p>
 
-            <div className="relative overflow-hidden rounded-xl border border-slate-800 bg-slate-950">
+            <div className="relative aspect-4/3 w-full overflow-hidden rounded-xl border border-slate-800 bg-slate-950">
               <video
                 ref={videoRef}
                 playsInline
                 muted
-                className={`aspect-4/3 w-full object-cover ${cameraReady ? "block" : "hidden"}`}
+                className={`absolute inset-0 h-full w-full object-cover ${
+                  cameraReady ? "block" : "hidden"
+                }`}
               />
+              {recording && lastPreview && (
+                <img
+                  src={lastPreview}
+                  alt="Live annotated road damage detection"
+                  className="absolute inset-0 h-full w-full object-cover"
+                />
+              )}
               {!cameraReady && (
-                <div className="flex aspect-4/3 w-full flex-col items-center justify-center gap-2 text-slate-400">
+                <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-slate-400">
                   <Camera className="h-8 w-8" />
                   <p className="text-xs">
-                    {isMobile ? "Rear camera preview" : "Debug webcam preview"}
+                    {isMobile ? "Rear camera preview" : "Live camera preview"}
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Press Start Live Detection to open your camera
                   </p>
                 </div>
+              )}
+              {cameraReady && recording && (
+                <>
+                  <div className="absolute left-3 top-3 inline-flex items-center gap-1.5 rounded-full bg-slate-950/80 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-red-200 ring-1 ring-red-500/60">
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-red-500" />
+                    {lastPreview ? "Live AI overlay" : "Starting AI..."}
+                  </div>
+                  {topDetection && topDetectionStyle && (
+                    <div
+                      className={`absolute right-3 top-3 rounded-lg border px-2.5 py-1 text-[11px] font-bold uppercase ${topDetectionStyle.badgeClass}`}
+                    >
+                      {topDetection.class || "damage"} • {topDetectionStyle.label} •{" "}
+                      {Math.round((Number(topDetection.confidence) || 0) * 100)}%
+                    </div>
+                  )}
+                </>
               )}
             </div>
 
@@ -671,12 +715,12 @@ export default function ScanPage() {
               {recording ? (
                 <>
                   <Square className="h-4 w-4 fill-current" />
-                  Stop Recording
+                  Stop Live Detection
                 </>
               ) : (
                 <>
                   <Circle className="h-4 w-4 fill-current" />
-                  Start Recording
+                  Start Live Detection
                 </>
               )}
             </button>
@@ -706,7 +750,9 @@ export default function ScanPage() {
             <MapPin className="h-3.5 w-3.5 text-blue-400" />
             {coords
               ? `${coords.latitude.toFixed(5)}, ${coords.longitude.toFixed(5)} (±${coords.accuracy}m)`
-              : "No GPS fix yet (optional for photo/video uploads)"}
+              : mode === "camera"
+                ? "No GPS fix yet — required to save camera detections"
+                : "No GPS fix yet (optional for photo/video uploads)"}
           </div>
           <p className="mt-1 text-slate-400">{statusMsg}</p>
         </div>

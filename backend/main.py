@@ -74,6 +74,23 @@ MAX_IMAGE_PIXELS = int(os.environ.get("MAX_IMAGE_PIXELS", str(40_000_000)))
 DUPLICATE_DISTANCE_M = float(os.environ.get("DUPLICATE_DISTANCE_M", "10.0"))
 DUPLICATE_WINDOW_S = float(os.environ.get("DUPLICATE_WINDOW_S", "30.0"))
 
+def _resolve_inference_device() -> str:
+    requested = os.environ.get("BERAM_DEVICE", "").strip()
+    if requested:
+        return requested
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            return "cuda:0"
+    except Exception:
+        pass
+    return "cpu"
+
+
+INFERENCE_DEVICE = _resolve_inference_device()
+logger.info("Inference device: %s", INFERENCE_DEVICE)
+
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
 REPORTS_DIR.mkdir(parents=True, exist_ok=True)
 REPORT_LOCK = threading.Lock()
@@ -478,7 +495,9 @@ def _process_prediction(raw_bytes: bytes, conf: float) -> dict:
 
     with MODEL_LOCK:
         try:
-            results = model.predict(img, conf=conf, verbose=False)
+            results = model.predict(
+                img, conf=conf, device=INFERENCE_DEVICE, verbose=False
+            )
         except Exception as exc:
             logger.exception("Model prediction failed")
             raise RuntimeError("Model prediction failed") from exc
@@ -618,6 +637,7 @@ async def health():
         "database": "connected" if database_ok else "unavailable",
         "database_engine": database_backend(),
         "storage": storage.provider_name,
+        "device": INFERENCE_DEVICE,
     }
 
 

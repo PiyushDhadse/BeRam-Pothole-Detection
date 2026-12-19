@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Smartphone, Trash2, Wifi, WifiOff } from "lucide-react";
+import { Camera, Trash2, Wifi, WifiOff } from "lucide-react";
 
 export function Header({ reports, wsStatus, wsCloseCode, onClear }) {
   const safeReports = Array.isArray(reports) ? reports : [];
@@ -62,8 +62,8 @@ export function Header({ reports, wsStatus, wsCloseCode, onClear }) {
           href="/scan"
           className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 font-semibold text-white transition hover:bg-blue-500"
         >
-          <Smartphone className="h-3.5 w-3.5" />
-          Connect Phone
+          <Camera className="h-3.5 w-3.5" />
+          Live Scan
         </Link>
 
         <button
