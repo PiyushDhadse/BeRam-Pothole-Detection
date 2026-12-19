@@ -1,6 +1,12 @@
 const RAW_API_URL = process.env.NEXT_PUBLIC_API_URL?.trim().replace(/\/+$/, "");
 const RAW_WS_URL = process.env.NEXT_PUBLIC_WS_URL?.trim();
 
+// Used only when NEXT_PUBLIC_API_URL is missing/misconfigured in a production build.
+const PRODUCTION_API_URL = "https://beram-pothole-detection-1.onrender.com";
+const LOCAL_API_URL = "http://localhost:8000";
+const DEFAULT_API_URL =
+  process.env.NODE_ENV === "production" ? PRODUCTION_API_URL : LOCAL_API_URL;
+
 const LOOPBACK_HOSTS = new Set([
   "localhost",
   "127.0.0.1",
@@ -23,20 +29,14 @@ function urlUsesLoopbackHost(url) {
 }
 
 function resolveApiBaseUrl() {
-  const configured = RAW_API_URL || "http://localhost:8000";
+  const configured = RAW_API_URL || DEFAULT_API_URL;
   if (
     typeof window !== "undefined" &&
     !pageHostIsLoopback() &&
     urlUsesLoopbackHost(configured)
   ) {
-    try {
-      const parsed = new URL(configured);
-      parsed.protocol = window.location.protocol === "https:" ? "https:" : "http:";
-      parsed.hostname = window.location.hostname;
-      return parsed.toString().replace(/\/+$/, "");
-    } catch {
-      return configured;
-    }
+    // Never point a deployed site at its own origin on port 8000.
+    return PRODUCTION_API_URL;
   }
   return configured;
 }
