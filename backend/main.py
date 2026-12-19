@@ -1,7 +1,9 @@
 import base64
+import hashlib
 import json
 import logging
 import math
+import mimetypes
 import os
 import threading
 import time
@@ -12,13 +14,43 @@ from typing import List, Optional
 
 import cv2
 import numpy as np
-from fastapi import FastAPI, File, Form, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import (
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import (
+    FileResponse,
+    JSONResponse,
+    RedirectResponse,
+    Response,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from ultralytics import YOLO
+
+from backend.database import (
+    check_database,
+    clear_reports as clear_reports_db,
+    create_media_asset,
+    create_report_with_image,
+    create_report_with_storage,
+    get_media_by_storage_key,
+    get_media_payload,
+    get_scan_session,
+    init_db,
+    list_reports,
+    migrate_legacy_reports,
+    report_id_exists,
+)
+from backend.storage import SupabaseStorageError, storage
 
 logger = logging.getLogger("beram.backend")
 if not logger.handlers:
@@ -46,6 +78,9 @@ REPORTS_DIR.mkdir(parents=True, exist_ok=True)
 REPORT_LOCK = threading.Lock()
 MODEL_LOCK = threading.Lock()
 
+# Create the SQLite/PostgreSQL schema before serving requests.
+init_db()
+
 app = FastAPI(title="BeRAM Pothole & Crack Detection API", version="1.0.0")
 
 app.add_middleware(
@@ -55,8 +90,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
 @app.exception_handler(RequestValidationError)
@@ -201,29 +234,32 @@ def _sanitize_reports(raw) -> list:
     return cleaned
 
 
-def load_reports() -> list:
+def _load_legacy_reports_file() -> list:
     if not REPORTS_DB.exists():
         return []
     try:
         return _sanitize_reports(json.loads(REPORTS_DB.read_text(encoding="utf-8")))
     except Exception as exc:
-        logger.warning("Could not read reports database %s: %s", REPORTS_DB, exc)
+        logger.warning("Could not read legacy reports file %s: %s", REPORTS_DB, exc)
         return []
 
 
-def save_reports(reports: list):
-    tmp_path = REPORTS_DB.with_name(
-        f"{REPORTS_DB.name}.{os.getpid()}.{threading.get_ident()}.tmp"
-    )
+def load_reports() -> list:
+    return list_reports()
+
+
+def _migrate_legacy_reports_once() -> None:
+    if not REPORTS_DB.exists():
+        return
     try:
-        tmp_path.write_text(json.dumps(reports, indent=2), encoding="utf-8")
-        os.replace(tmp_path, REPORTS_DB)
-    finally:
-        if tmp_path.exists():
-            try:
-                tmp_path.unlink()
-            except OSError:
-                pass
+        migrated = migrate_legacy_reports(_load_legacy_reports_file(), REPORTS_DIR)
+        if migrated:
+            logger.info("Migrated %d legacy reports into the database", migrated)
+    except Exception:
+        logger.exception("Failed to migrate legacy reports file into database")
+
+
+_migrate_legacy_reports_once()
 
 
 def haversine_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -259,6 +295,96 @@ def is_duplicate_report(
             if dist <= dist_thresh_m:
                 return True
     return False
+
+
+def _persist_report_if_new(
+    primary: dict,
+    detections_count: int,
+    latitude: float,
+    longitude: float,
+    iso_time: str,
+    jpeg_bytes: bytes,
+    width: Optional[int],
+    height: Optional[int],
+):
+    with REPORT_LOCK:
+        now_epoch = time.time()
+        recent_reports = list_reports(limit=50)
+        if is_duplicate_report(
+            recent_reports,
+            primary["class"],
+            latitude,
+            longitude,
+            now_epoch,
+        ):
+            return None, True, False
+
+        report_id = uuid.uuid4().hex[:8]
+        while (
+            report_id_exists(report_id)
+            or (REPORTS_DIR / f"{report_id}.jpg").exists()
+        ):
+            report_id = uuid.uuid4().hex[:8]
+
+        img_filename = f"{report_id}.jpg"
+        report_data = {
+            "id": report_id,
+            "type": primary["class"],
+            "severity": primary["severity"],
+            "confidence": primary["confidence"],
+            "detections_count": detections_count,
+            "latitude": round(latitude, 6),
+            "longitude": round(longitude, 6),
+            "timestamp": iso_time,
+            "epoch": now_epoch,
+            "image_url": f"/static/reports/{img_filename}",
+        }
+        if storage.configured:
+            storage_path = f"reports/{img_filename}"
+            storage.upload(
+                storage_path,
+                jpeg_bytes,
+                content_type="image/jpeg",
+                upsert=False,
+            )
+            try:
+                saved_report = create_report_with_storage(
+                    report_data,
+                    storage_provider="supabase",
+                    storage_bucket=storage.bucket,
+                    storage_path=storage_path,
+                    size_bytes=len(jpeg_bytes),
+                    sha256=hashlib.sha256(jpeg_bytes).hexdigest(),
+                    width=width,
+                    height=height,
+                )
+            except Exception:
+                try:
+                    storage.delete(storage_path)
+                except Exception as cleanup_exc:
+                    logger.warning(
+                        "Could not remove orphaned report image %s: %s",
+                        storage_path,
+                        cleanup_exc,
+                    )
+                raise
+        else:
+            saved_report = create_report_with_image(
+                report_data,
+                jpeg_bytes,
+                width=width,
+                height=height,
+            )
+            # Local development fallback keeps a legacy disk cache.
+            try:
+                (REPORTS_DIR / img_filename).write_bytes(jpeg_bytes)
+            except OSError as exc:
+                logger.warning(
+                    "Report saved in database but local cache write failed for %s: %s",
+                    img_filename,
+                    exc,
+                )
+        return saved_report, False, True
 
 
 def classify_severity(mask_area_ratio: float) -> str:
@@ -463,6 +589,8 @@ def _process_prediction(raw_bytes: bytes, conf: float) -> dict:
         "detections": detections,
         "jpeg_bytes": jpeg_bytes,
         "annotated_b64": annotated_b64,
+        "width": w,
+        "height": h,
     }
 
 
@@ -482,20 +610,41 @@ async def serve_dashboard():
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "model_loaded": MODEL_PATH.exists()}
+    database_ok = await run_in_threadpool(check_database)
+    return {
+        "status": "ok" if database_ok else "degraded",
+        "model_loaded": MODEL_PATH.exists(),
+        "database": "connected" if database_ok else "unavailable",
+        "storage": storage.provider_name,
+    }
 
 
 @app.get("/reports")
 async def get_reports():
-    with REPORT_LOCK:
-        reports = load_reports()
+    reports = await run_in_threadpool(load_reports)
     return {"reports": reports}
 
 
-@app.delete("/reports")
-async def clear_reports():
+def _clear_all_reports():
     with REPORT_LOCK:
-        save_reports([])
+        removed_media = clear_reports_db()
+        for item in removed_media:
+            if (
+                item.get("storage_provider") == "supabase"
+                and item.get("storage_path")
+                and storage.configured
+            ):
+                try:
+                    storage.delete(
+                        item["storage_path"],
+                        bucket=item.get("storage_bucket") or storage.bucket,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "Could not remove Supabase report image %s: %s",
+                        item["storage_path"],
+                        exc,
+                    )
         for entry in REPORTS_DIR.iterdir():
             if not entry.is_file():
                 continue
@@ -503,9 +652,275 @@ async def clear_reports():
                 entry.unlink()
             except OSError as exc:
                 logger.warning("Could not remove report image %s: %s", entry, exc)
+        return removed_media
 
+
+@app.delete("/reports")
+async def clear_reports():
+    await run_in_threadpool(_clear_all_reports)
     await manager.broadcast({"event": "reset"})
     return {"status": "cleared"}
+
+
+def _media_response(payload: dict):
+    """Build an HTTP response for a DB blob, external URL, or Supabase object."""
+    if payload.get("data") is not None:
+        return Response(
+            content=payload["data"],
+            media_type=payload.get("mime_type") or "application/octet-stream",
+            headers={"Cache-Control": "public, max-age=31536000, immutable"},
+        )
+    if payload.get("external_url"):
+        return RedirectResponse(payload["external_url"])
+
+    storage_provider = payload.get("storage_provider")
+    storage_path = payload.get("storage_path")
+    if not storage_path:
+        return None
+    if storage_provider != "supabase":
+        return None
+    if not storage.configured:
+        raise HTTPException(status_code=503, detail="Media storage is not configured")
+
+    bucket = payload.get("storage_bucket") or storage.bucket
+    try:
+        signed_url = storage.signed_url(
+            storage_path, expires_in=3600, bucket=bucket
+        )
+        return RedirectResponse(
+            signed_url,
+            status_code=307,
+            headers={"Cache-Control": "private, max-age=300"},
+        )
+    except SupabaseStorageError as exc:
+        logger.warning(
+            "Could not create signed URL for %s (%s); falling back to stream",
+            storage_path,
+            exc,
+        )
+        try:
+            content_type, chunks = storage.download_stream(storage_path, bucket=bucket)
+            return StreamingResponse(
+                chunks,
+                media_type=content_type
+                or payload.get("mime_type")
+                or "application/octet-stream",
+                headers={"Cache-Control": "private, max-age=300"},
+            )
+        except SupabaseStorageError as stream_exc:
+            logger.warning(
+                "Could not stream %s from Supabase: %s", storage_path, stream_exc
+            )
+            raise HTTPException(
+                status_code=502, detail="Media storage unavailable"
+            ) from stream_exc
+
+
+@app.get("/static/reports/{filename}")
+async def get_report_image(filename: str):
+    """Serve report JPEGs from Supabase/DB, with legacy disk fallback."""
+    safe_name = Path(filename).name
+    if not safe_name or safe_name != filename:
+        raise HTTPException(status_code=404, detail="Report image not found")
+
+    payload = await run_in_threadpool(
+        get_media_by_storage_key, f"reports/{safe_name}"
+    )
+    if payload:
+        media_response = await run_in_threadpool(_media_response, payload)
+        if media_response is not None:
+            return media_response
+
+    legacy_path = REPORTS_DIR / safe_name
+    if legacy_path.is_file():
+        return FileResponse(str(legacy_path), media_type="image/jpeg")
+    raise HTTPException(status_code=404, detail="Report image not found")
+
+
+@app.post("/media", status_code=201)
+async def upload_media(
+    file: UploadFile = File(...),
+    kind: Optional[str] = Form(None),
+    source: str = Form("upload"),
+    scan_session_id: Optional[str] = Form(None),
+    sequence_number: Optional[int] = Form(None),
+):
+    """Store a photo or video in Supabase Storage (or local DB fallback)."""
+    filename = Path(file.filename).name if file.filename else None
+    content_type = (file.content_type or "").split(";")[0].strip().lower()
+    if not content_type or content_type == "application/octet-stream":
+        guessed, _ = mimetypes.guess_type(filename or "")
+        content_type = guessed or "application/octet-stream"
+
+    normalized_source = (source or "upload").strip().lower()[:32] or "upload"
+    normalized_kind = (kind or "").strip().lower() or None
+    if normalized_kind is not None and normalized_kind not in (
+        "image",
+        "video",
+        "frame",
+    ):
+        return JSONResponse(
+            status_code=400,
+            content={"error": "kind must be image, video, or frame"},
+        )
+    if normalized_kind is None:
+        if content_type.startswith("video/"):
+            normalized_kind = "video"
+        elif normalized_source in ("camera", "webcam", "video_sample"):
+            normalized_kind = "frame"
+        else:
+            normalized_kind = "image"
+
+    is_image = content_type.startswith("image/")
+    is_video = content_type.startswith("video/")
+    if not (is_image or is_video):
+        return JSONResponse(
+            status_code=400,
+            content={"error": "Only image and video uploads are supported"},
+        )
+    if normalized_kind == "video" and not is_video:
+        return JSONResponse(
+            status_code=400,
+            content={"error": "kind=video requires a video upload"},
+        )
+    if normalized_kind in ("image", "frame") and not is_image:
+        return JSONResponse(
+            status_code=400,
+            content={"error": f"kind={normalized_kind} requires an image upload"},
+        )
+
+    if scan_session_id:
+        session_row = await run_in_threadpool(get_scan_session, scan_session_id)
+        if session_row is None:
+            return JSONResponse(
+                status_code=404,
+                content={"error": f"Scan session not found: {scan_session_id}"},
+            )
+
+    try:
+        raw_bytes = await file.read(MAX_UPLOAD_BYTES + 1)
+    except Exception:
+        logger.exception("Could not read uploaded media file")
+        return JSONResponse(
+            status_code=400, content={"error": "Could not read uploaded file"}
+        )
+    finally:
+        try:
+            await file.close()
+        except Exception:
+            pass
+
+    if not raw_bytes:
+        return JSONResponse(status_code=400, content={"error": "Empty media file"})
+    if len(raw_bytes) > MAX_UPLOAD_BYTES:
+        return JSONResponse(
+            status_code=413,
+            content={
+                "error": f"Media file too large (max {MAX_UPLOAD_BYTES // (1024 * 1024)} MB)"
+            },
+        )
+
+    if storage.configured:
+        extension = Path(filename).suffix.lower() if filename else ""
+        if not extension or len(extension) > 12:
+            extension = mimetypes.guess_extension(content_type) or ".bin"
+        safe_ext = "".join(ch for ch in extension if ch.isalnum() or ch == ".")
+        if not safe_ext.startswith("."):
+            safe_ext = f".{safe_ext}" if safe_ext else ".bin"
+        collection = (
+            "frames"
+            if normalized_kind == "frame"
+            else ("videos" if normalized_kind == "video" else "images")
+        )
+        object_path = f"{collection}/{uuid.uuid4().hex}{safe_ext}"
+        digest = hashlib.sha256(raw_bytes).hexdigest()
+        try:
+            await run_in_threadpool(
+                lambda: storage.upload(
+                    object_path,
+                    raw_bytes,
+                    content_type=content_type,
+                    upsert=False,
+                )
+            )
+        except SupabaseStorageError as exc:
+            logger.warning("Supabase upload failed: %s", exc)
+            return JSONResponse(
+                status_code=502,
+                content={"error": "Failed to upload media to cloud storage"},
+            )
+
+        try:
+            media = await run_in_threadpool(
+                lambda: create_media_asset(
+                    data=None,
+                    kind=normalized_kind,
+                    source=normalized_source,
+                    mime_type=content_type,
+                    filename=filename,
+                    scan_session_id=scan_session_id,
+                    sequence_number=sequence_number,
+                    storage_provider="supabase",
+                    storage_bucket=storage.bucket,
+                    storage_path=object_path,
+                    size_bytes=len(raw_bytes),
+                    sha256=digest,
+                )
+            )
+        except LookupError as exc:
+            try:
+                await run_in_threadpool(lambda: storage.delete(object_path))
+            except Exception as cleanup_exc:
+                logger.warning(
+                    "Could not remove orphaned media %s: %s", object_path, cleanup_exc
+                )
+            return JSONResponse(status_code=404, content={"error": str(exc)})
+        except Exception:
+            logger.exception("Failed to store uploaded media metadata")
+            try:
+                await run_in_threadpool(lambda: storage.delete(object_path))
+            except Exception as cleanup_exc:
+                logger.warning(
+                    "Could not remove orphaned media %s: %s", object_path, cleanup_exc
+                )
+            return JSONResponse(
+                status_code=500,
+                content={"error": "Failed to store media file"},
+            )
+    else:
+        try:
+            media = await run_in_threadpool(
+                lambda: create_media_asset(
+                    data=raw_bytes,
+                    kind=normalized_kind,
+                    source=normalized_source,
+                    mime_type=content_type,
+                    filename=filename,
+                    scan_session_id=scan_session_id,
+                    sequence_number=sequence_number,
+                    storage_provider="database",
+                )
+            )
+        except LookupError as exc:
+            return JSONResponse(status_code=404, content={"error": str(exc)})
+        except Exception:
+            logger.exception("Failed to store uploaded media in database")
+            return JSONResponse(
+                status_code=500,
+                content={"error": "Failed to store media file"},
+            )
+    return JSONResponse(status_code=201, content=media)
+
+
+@app.get("/media/{media_id}")
+async def get_media(media_id: str):
+    payload = await run_in_threadpool(get_media_payload, media_id)
+    if not payload:
+        raise HTTPException(status_code=404, detail="Media not found")
+    media_response = await run_in_threadpool(_media_response, payload)
+    if media_response is not None:
+        return media_response
+    raise HTTPException(status_code=404, detail="Media data not found")
 
 
 @app.websocket("/ws")
@@ -607,58 +1022,24 @@ async def predict(
         )
         iso_time = normalize_timestamp(timestamp)
 
-        with REPORT_LOCK:
-            now_epoch = time.time()
-            reports = load_reports()
-
-            if is_duplicate_report(
-                reports,
-                primary["class"],
+        try:
+            saved_report, duplicate_skipped, report_created = await run_in_threadpool(
+                _persist_report_if_new,
+                primary,
+                len(detections),
                 latitude,
                 longitude,
-                now_epoch,
-            ):
-                duplicate_skipped = True
-            else:
-                existing_ids = {rep.get("id") for rep in reports if isinstance(rep, dict)}
-                report_id = uuid.uuid4().hex[:8]
-                while (
-                    report_id in existing_ids
-                    or (REPORTS_DIR / f"{report_id}.jpg").exists()
-                ):
-                    report_id = uuid.uuid4().hex[:8]
-                img_filename = f"{report_id}.jpg"
-                image_path = REPORTS_DIR / img_filename
-                try:
-                    image_path.write_bytes(jpeg_bytes)
-                    saved_report = {
-                        "id": report_id,
-                        "type": primary["class"],
-                        "severity": primary["severity"],
-                        "confidence": primary["confidence"],
-                        "detections_count": len(detections),
-                        "latitude": round(latitude, 6),
-                        "longitude": round(longitude, 6),
-                        "timestamp": iso_time,
-                        "epoch": now_epoch,
-                        "image_url": f"/static/reports/{img_filename}",
-                    }
-                    reports.append(saved_report)
-                    save_reports(reports)
-                    report_created = True
-                except Exception:
-                    logger.exception("Failed to persist report %s", report_id)
-                    saved_report = None
-                    report_created = False
-                    if image_path.exists():
-                        try:
-                            image_path.unlink()
-                        except OSError:
-                            pass
-                    return JSONResponse(
-                        status_code=500,
-                        content={"error": "Failed to save detection report"},
-                    )
+                iso_time,
+                jpeg_bytes,
+                processed.get("width"),
+                processed.get("height"),
+            )
+        except Exception:
+            logger.exception("Failed to persist detection report")
+            return JSONResponse(
+                status_code=500,
+                content={"error": "Failed to save detection report"},
+            )
 
     if report_created and saved_report:
         await manager.broadcast({"event": "new_report", "report": saved_report})
@@ -675,6 +1056,11 @@ async def predict(
 
 def severity_rank_value(severity: str) -> int:
     return {"minor": 1, "moderate": 2, "severe": 3}.get(severity, 0)
+
+
+# Registered after explicit /static/reports/<file> so DB-backed report images win,
+# while legacy static files under backend/static remain available.
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
 if __name__ == "__main__":

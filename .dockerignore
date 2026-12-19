@@ -9,6 +9,8 @@ beram
 beram-pothole
 backend/reports.json*
 backend/static/reports
+backend/beram.db*
+*.sqlite3
 backend/ml_training
 backend/mobile
 test_road.jpg

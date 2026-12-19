@@ -7,6 +7,8 @@ venv/
 .venv/
 env/
 .env
+.env.*
+!.env.example
 .pytest_cache/
 
 # Machine Learning & Datasets (Keep best.pt and required training visuals)
@@ -47,6 +49,8 @@ Thumbs.db
 # BeRAM runtime data
 backend/reports.json*
 backend/static/reports/
+backend/beram.db*
+*.sqlite3
 
 # Obsidian vault nested copy of the project (stale duplicate; keep local only, never deploy)
 beram-pothole/Project Files/BeRAM Pothole Detector/

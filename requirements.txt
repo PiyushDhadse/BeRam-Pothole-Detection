@@ -1,6 +1,10 @@
 fastapi==0.115.6
 uvicorn[standard]==0.34.0
 python-multipart==0.0.20
+SQLAlchemy==2.0.36
+# PostgreSQL driver used when DATABASE_URL is set. SQLite uses Python's stdlib.
+psycopg[binary]==3.2.3
+requests==2.34.2
 # Keep exactly one OpenCV distribution pinned to 4.x:
 # - OpenCV 5.x removed cv2.CascadeClassifier and cv2.data (used for privacy blur).
 # - ultralytics requires opencv-python, so do NOT also install opencv-python-headless
