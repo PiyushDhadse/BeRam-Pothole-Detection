@@ -14,7 +14,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt \
+    && python -c "import cv2; assert hasattr(cv2, 'CascadeClassifier'); assert cv2.data.haarcascades; print('OpenCV', cv2.__version__)"
 
 COPY backend ./backend
 
@@ -26,5 +27,5 @@ VOLUME ["/app/data"]
 
 EXPOSE 7860
 
-# Railway injects PORT; the default keeps Hugging Face Spaces / local Docker working.
+# Railway/Render inject PORT; the default keeps Hugging Face Spaces / local Docker working.
 CMD ["sh", "-c", "exec uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-7860}"]

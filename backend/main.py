@@ -81,13 +81,27 @@ if not MODEL_PATH.is_file():
 # Load trained YOLOv8s-seg model
 model = YOLO(str(MODEL_PATH))
 
-# Built-in OpenCV Haar cascades for face & license plate privacy blurring
-face_cascade = cv2.CascadeClassifier(
-    cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-)
-plate_cascade = cv2.CascadeClassifier(
-    cv2.data.haarcascades + "haarcascade_russian_plate_number.xml"
-)
+# Built-in OpenCV Haar cascades for face & license plate privacy blurring.
+# OpenCV 5.x wheels no longer ship CascadeClassifier/cv2.data, so degrade
+# gracefully (with a warning) instead of crashing the whole API at startup.
+def _load_cascade(filename: str):
+    classifier_cls = getattr(cv2, "CascadeClassifier", None)
+    haarcascades = getattr(getattr(cv2, "data", None), "haarcascades", None)
+    if classifier_cls is None or not haarcascades:
+        logger.warning(
+            "Installed OpenCV %s lacks Haar cascade support; privacy blur is disabled",
+            getattr(cv2, "__version__", "unknown"),
+        )
+        return None
+    try:
+        return classifier_cls(os.path.join(haarcascades, filename))
+    except Exception as exc:
+        logger.warning("Could not load Haar cascade %s: %s", filename, exc)
+        return None
+
+
+face_cascade = _load_cascade("haarcascade_frontalface_default.xml")
+plate_cascade = _load_cascade("haarcascade_russian_plate_number.xml")
 
 
 class ImageInputError(ValueError):
@@ -259,7 +273,7 @@ def classify_severity(mask_area_ratio: float) -> str:
 def blur_sensitive_regions(img: np.ndarray) -> np.ndarray:
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     for cascade in (face_cascade, plate_cascade):
-        if cascade.empty():
+        if cascade is None or cascade.empty():
             continue
         try:
             boxes = cascade.detectMultiScale(

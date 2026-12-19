@@ -26,7 +26,17 @@ Architecture:
    - `https://<railway-domain>/docs` → FastAPI docs
    - `https://<railway-domain>/reports` → `{"reports":[...]}`
 
-> Keep the Railway service at **1 replica**. Reports are stored in a JSON file and WebSocket broadcasts are in-memory; multiple replicas would not share state.
+> Keep the backend at **1 replica/instance**. Reports are stored in a JSON file and WebSocket broadcasts are in-memory; multiple replicas would not share state.
+
+### Render alternative
+
+The same root `Dockerfile` also works on Render:
+
+- Create a **Web Service** from the repo with Runtime **Docker**, Dockerfile Path `Dockerfile`.
+- Health Check Path: `/health`.
+- Do not set a fixed port; Render injects `PORT` and the container listens on it.
+- Add a Render Disk mounted at `/app/data` if reports/images must survive redeploys.
+- If the build previously installed a broken OpenCV, trigger **Clear build cache & deploy** after pulling the updated `requirements.txt`.
 
 ## 2. Deploy the frontend on Vercel (Dockerfile)
 
@@ -77,6 +87,7 @@ docker run --rm -p 3000:3000 beram-web
 
 ## Notes
 
+- `requirements.txt` pins `opencv-python==4.11.0.86` (4.x). OpenCV 5.x removed `cv2.CascadeClassifier`/`cv2.data`, and installing `opencv-python-headless` alongside ultralytics' required `opencv-python` corrupts the shared `cv2` package.
 - `beram/.env.local` is excluded from Docker builds by `beram/.dockerignore`; production config comes from build args/environment variables.
 - The backend CORS policy allows all origins and supports cross-origin WebSockets, so the Vercel frontend can call the Railway backend domain directly.
 - Backend entrypoint still works locally and on Hugging Face Spaces: `PORT` defaults to `7860` (and `python -m backend` / local Uvicorn defaults to `8000`).

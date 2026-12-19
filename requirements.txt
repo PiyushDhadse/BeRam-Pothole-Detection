@@ -1,7 +1,11 @@
 fastapi==0.115.6
 uvicorn[standard]==0.34.0
 python-multipart==0.0.20
+# Keep exactly one OpenCV distribution pinned to 4.x:
+# - OpenCV 5.x removed cv2.CascadeClassifier and cv2.data (used for privacy blur).
+# - ultralytics requires opencv-python, so do NOT also install opencv-python-headless
+#   (both ship the same cv2 package and overwrite each other).
+opencv-python==4.11.0.86
 ultralytics==8.4.243
-opencv-python-headless==4.11.0.86
 numpy==2.2.2
 pydantic==2.10.5
