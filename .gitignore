@@ -43,3 +43,7 @@ yarn-error.*
 Thumbs.db
 .vscode/
 .idea/
+
+# BeRAM runtime data
+backend/reports.json*
+backend/static/reports/

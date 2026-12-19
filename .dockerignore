@@ -1,0 +1,16 @@
+.git
+.gitignore
+.venv
+venv
+**/__pycache__
+**/*.py[cod]
+.env*
+beram
+beram-pothole
+backend/reports.json*
+backend/static/reports
+backend/ml_training
+backend/mobile
+test_road.jpg
+Dockerfile
+.dockerignore
