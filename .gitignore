@@ -47,3 +47,6 @@ Thumbs.db
 # BeRAM runtime data
 backend/reports.json*
 backend/static/reports/
+
+# Obsidian vault nested copy of the project (stale duplicate; keep local only, never deploy)
+beram-pothole/Project Files/BeRAM Pothole Detector/
