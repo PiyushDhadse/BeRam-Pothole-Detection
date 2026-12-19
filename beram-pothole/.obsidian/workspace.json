@@ -11,10 +11,14 @@
             "id": "e8d4c99a0544c661",
             "type": "leaf",
             "state": {
-              "type": "empty",
-              "state": {},
+              "type": "markdown",
+              "state": {
+                "file": "Home.md",
+                "mode": "preview",
+                "source": false
+              },
               "icon": "lucide-file",
-              "title": "New tab"
+              "title": "Home"
             }
           }
         ]
@@ -184,8 +188,10 @@
   },
   "active": "e8d4c99a0544c661",
   "lastOpenFiles": [
-    "Untitled.canvas",
     "Welcome.md",
+    "Project Overview.md",
+    "Home.md",
+    "Untitled.canvas",
     "Project Files/BeRAM Pothole Detector/beram/node_modules/has-symbols/test/shams/get-own-property-symbols.js",
     "Project Files/BeRAM Pothole Detector/beram/node_modules/has-symbols/test/shams/core-js.js",
     "Project Files/BeRAM Pothole Detector/beram/node_modules/has-symbols/test/tests.js",
@@ -213,8 +219,6 @@
     "Web Frontend.md",
     "Backend API.md",
     "System Architecture.md",
-    "Project Overview.md",
-    "Home.md",
     "Project Files/BeRAM Pothole Detector/beram/node_modules/zod-validation-error/README.v3.md",
     "Project Files/BeRAM Pothole Detector/beram/node_modules/zod-validation-error/README.md",
     "Project Files/BeRAM Pothole Detector/beram/node_modules/zod/README.md",
