@@ -562,12 +562,16 @@ def _detect_objects(img: np.ndarray, conf: float) -> list:
     return raw_detections
 
 
-def _process_prediction(raw_bytes: bytes, conf: float) -> dict:
+def _process_prediction(
+    raw_bytes: bytes, conf: float, live_scan: bool = False
+) -> dict:
     with PREDICT_LOCK:
-        return _process_prediction_unlocked(raw_bytes, conf)
+        return _process_prediction_unlocked(raw_bytes, conf, live_scan)
 
 
-def _process_prediction_unlocked(raw_bytes: bytes, conf: float) -> dict:
+def _process_prediction_unlocked(
+    raw_bytes: bytes, conf: float, live_scan: bool = False
+) -> dict:
     np_arr = np.frombuffer(raw_bytes, np.uint8)
     try:
         img = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
@@ -587,19 +591,27 @@ def _process_prediction_unlocked(raw_bytes: bytes, conf: float) -> dict:
 
     total_pixels = float(h * w)
 
-    # Privacy bonus: blur faces & number plates before annotation/storage
-    try:
-        annotated = blur_sensitive_regions(img.copy())
-    except cv2.error as exc:
-        raise ImageInputError("Unable to process image privacy regions") from exc
-    overlay = annotated.copy()
-
     with MODEL_LOCK:
         try:
             raw_detections = _detect_objects(img, conf)
         except Exception as exc:
             logger.exception("Model prediction failed")
             raise RuntimeError("Model prediction failed") from exc
+
+    # Full requests and live requests that found something need an annotated
+    # JPEG (for the response and/or report persistence). Live hot ticks with no
+    # detections skip the blur copy, overlay, JPEG encode and base64 entirely.
+    annotate = (not live_scan) or bool(raw_detections)
+    if annotate:
+        # Privacy bonus: blur faces & number plates before annotation/storage
+        try:
+            annotated = blur_sensitive_regions(img.copy())
+        except cv2.error as exc:
+            raise ImageInputError("Unable to process image privacy regions") from exc
+        overlay = annotated.copy()
+    else:
+        annotated = None
+        overlay = None
 
     detections = []
 
@@ -637,15 +649,16 @@ def _process_prediction_unlocked(raw_bytes: bytes, conf: float) -> dict:
                         ]
                         for p in pts
                     ]
-                    pts_poly = pts.reshape(-1, 1, 2)
-                    cv2.fillPoly(overlay, [pts_poly], color)
-                    cv2.polylines(
-                        annotated,
-                        [pts_poly],
-                        isClosed=True,
-                        color=color,
-                        thickness=2,
-                    )
+                    if annotate:
+                        pts_poly = pts.reshape(-1, 1, 2)
+                        cv2.fillPoly(overlay, [pts_poly], color)
+                        cv2.polylines(
+                            annotated,
+                            [pts_poly],
+                            isClosed=True,
+                            color=color,
+                            thickness=2,
+                        )
 
             if mask_pixels <= 0.0:
                 mask_pixels = max(1.0, (x2 - x1) * (y2 - y1) * 0.6)
@@ -653,19 +666,20 @@ def _process_prediction_unlocked(raw_bytes: bytes, conf: float) -> dict:
             area_ratio = max(0.0, min(1.0, mask_pixels / total_pixels))
             sev = classify_severity(area_ratio)
 
-            cv2.rectangle(
-                annotated, (int(x1), int(y1)), (int(x2), int(y2)), color, 2
-            )
-            tag = f"{label} {score:.2f} [{sev}]"
-            cv2.putText(
-                annotated,
-                tag,
-                (int(x1), max(20, int(y1) - 8)),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.55,
-                color,
-                2,
-            )
+            if annotate:
+                cv2.rectangle(
+                    annotated, (int(x1), int(y1)), (int(x2), int(y2)), color, 2
+                )
+                tag = f"{label} {score:.2f} [{sev}]"
+                cv2.putText(
+                    annotated,
+                    tag,
+                    (int(x1), max(20, int(y1) - 8)),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.55,
+                    color,
+                    2,
+                )
 
             detections.append(
                 {
@@ -683,19 +697,23 @@ def _process_prediction_unlocked(raw_bytes: bytes, conf: float) -> dict:
             )
             continue
 
-    cv2.addWeighted(overlay, 0.38, annotated, 0.62, 0, annotated)
+    if annotate:
+        cv2.addWeighted(overlay, 0.38, annotated, 0.62, 0, annotated)
 
-    try:
-        ok, buf = cv2.imencode(
-            ".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 85]
-        )
-    except cv2.error as exc:
-        raise RuntimeError("Failed to encode annotated image") from exc
-    if not ok:
-        raise RuntimeError("Failed to encode annotated image")
+        try:
+            ok, buf = cv2.imencode(
+                ".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 85]
+            )
+        except cv2.error as exc:
+            raise RuntimeError("Failed to encode annotated image") from exc
+        if not ok:
+            raise RuntimeError("Failed to encode annotated image")
 
-    jpeg_bytes = buf.tobytes()
-    annotated_b64 = base64.b64encode(jpeg_bytes).decode("utf-8")
+        jpeg_bytes = buf.tobytes()
+        annotated_b64 = base64.b64encode(jpeg_bytes).decode("utf-8")
+    else:
+        jpeg_bytes = None
+        annotated_b64 = ""
 
     summary = frame_damage_summary(detections)
     return {
@@ -1062,6 +1080,7 @@ async def predict(
     longitude: Optional[float] = Form(None),
     timestamp: Optional[str] = Form(None),
     conf: float = Form(0.35),
+    live_scan: bool = Form(False),
 ):
     if not math.isfinite(conf) or conf <= 0.0 or conf > 1.0:
         return JSONResponse(
@@ -1111,7 +1130,9 @@ async def predict(
         )
 
     try:
-        processed = await run_in_threadpool(_process_prediction, raw_bytes, conf)
+        processed = await run_in_threadpool(
+            _process_prediction, raw_bytes, conf, live_scan
+        )
     except ImageInputError as exc:
         return JSONResponse(status_code=400, content={"error": str(exc)})
     except RuntimeError as exc:

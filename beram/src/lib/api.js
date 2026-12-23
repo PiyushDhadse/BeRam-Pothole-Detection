@@ -82,14 +82,23 @@ export async function clearReports() {
   }
 }
 
-export async function predictImage(file, coords, conf = DEFAULT_CONFIDENCE) {
+export async function predictImage(
+  file,
+  coords,
+  conf = DEFAULT_CONFIDENCE,
+  options = {}
+) {
   if (!file) {
     throw new Error("Choose an image or video frame first.");
   }
 
+  const { liveScan = false } = options || {};
   const fd = new FormData();
   fd.append("file", file);
   fd.append("conf", String(conf));
+  if (liveScan) {
+    fd.append("live_scan", "true");
+  }
   if (coords) {
     if (Number.isFinite(coords.latitude) && Number.isFinite(coords.longitude)) {
       fd.append("latitude", String(coords.latitude));

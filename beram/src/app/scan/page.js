@@ -21,6 +21,23 @@ import { predictImage } from "@/lib/api";
 import { DEFAULT_CONFIDENCE, resolveSeverityStyle } from "@/lib/config";
 
 const LIVE_SCAN_INTERVAL_MS = 400;
+const HUD_THROTTLE_MS = 250;
+
+const EMPTY_FRAME_SUMMARY = {
+  pothole_count: 0,
+  crack_count: 0,
+  total_damage_count: 0,
+  frame_severity: "none",
+};
+
+function initialHudState() {
+  return {
+    detections: [],
+    summary: { ...EMPTY_FRAME_SUMMARY },
+    stats: { sent: 0, reports: 0, duplicates: 0 },
+    status: "Ready.",
+  };
+}
 
 function isVideoFile(file) {
   if (typeof file.type === "string" && file.type.startsWith("video/")) {
@@ -129,6 +146,7 @@ export default function ScanPage() {
   const videoRef = useRef(null);
   const fileVideoRef = useRef(null);
   const canvasRef = useRef(null);
+  const canvasCtxRef = useRef(null);
   const streamRef = useRef(null);
   const watchIdRef = useRef(null);
   const timerRef = useRef(null);
@@ -136,6 +154,10 @@ export default function ScanPage() {
   const cameraPendingRef = useRef(false);
   const recordingRef = useRef(false);
   const coordsRef = useRef(null);
+  const scanTokenRef = useRef(0);
+  const isMountedRef = useRef(true);
+  const hudFlushTimerRef = useRef(null);
+  const hudDataRef = useRef(initialHudState());
 
   const [isMobile, setIsMobile] = useState(false);
   const [mode, setMode] = useState("camera"); // "camera" | "media" | "pair"
@@ -151,16 +173,40 @@ export default function ScanPage() {
   const [copied, setCopied] = useState(false);
   const [scanUrl, setScanUrl] = useState("/scan");
 
-  const [lastPreview, setLastPreview] = useState(null);
-  const [lastDetections, setLastDetections] = useState([]);
-  const [frameSummary, setFrameSummary] = useState({
-    pothole_count: 0,
-    crack_count: 0,
-    total_damage_count: 0,
-    frame_severity: "none",
-  });
-  const [statusMsg, setStatusMsg] = useState("Ready.");
-  const [stats, setStats] = useState({ sent: 0, reports: 0, duplicates: 0 });
+  const [confirmedFrame, setConfirmedFrame] = useState(null);
+  const [hud, setHud] = useState(initialHudState);
+
+  const flushHud = useCallback(() => {
+    if (hudFlushTimerRef.current) {
+      clearTimeout(hudFlushTimerRef.current);
+      hudFlushTimerRef.current = null;
+    }
+    if (!isMountedRef.current) return;
+    const data = hudDataRef.current;
+    setHud({
+      detections: [...data.detections],
+      summary: { ...data.summary },
+      stats: { ...data.stats },
+      status: data.status,
+    });
+  }, []);
+
+  const scheduleHudFlush = useCallback(() => {
+    if (!isMountedRef.current || hudFlushTimerRef.current) return;
+    hudFlushTimerRef.current = setTimeout(() => {
+      hudFlushTimerRef.current = null;
+      flushHud();
+    }, HUD_THROTTLE_MS);
+  }, [flushHud]);
+
+  const setStatus = useCallback(
+    (status, immediate = true) => {
+      hudDataRef.current.status = status;
+      if (immediate) flushHud();
+      else scheduleHudFlush();
+    },
+    [flushHud, scheduleHudFlush]
+  );
 
   useEffect(() => {
     const mobile = detectMobileClient();
@@ -201,8 +247,9 @@ export default function ScanPage() {
 
   const stopLoop = useCallback(() => {
     recordingRef.current = false;
+    scanTokenRef.current += 1;
     if (timerRef.current) {
-      clearInterval(timerRef.current);
+      clearTimeout(timerRef.current);
       timerRef.current = null;
     }
   }, []);
@@ -250,51 +297,90 @@ export default function ScanPage() {
     );
   }, []);
 
-  const sendBlobFrame = useCallback(async (blob, filename) => {
-    const file = new File([blob], filename, { type: "image/jpeg" });
-    const activeCoords = coordsRef.current
-      ? {
-          latitude: coordsRef.current.latitude,
-          longitude: coordsRef.current.longitude,
-        }
-      : undefined;
+  const sendBlobFrame = useCallback(
+    async (blob, filename, options = {}) => {
+      const { liveScan = false, token = null } = options;
+      if (token !== null && token !== scanTokenRef.current) return;
 
-    const data = await predictImage(file, activeCoords, DEFAULT_CONFIDENCE);
+      const file = new File([blob], filename, { type: "image/jpeg" });
+      const activeCoords = coordsRef.current
+        ? {
+            latitude: coordsRef.current.latitude,
+            longitude: coordsRef.current.longitude,
+          }
+        : undefined;
 
-    setLastPreview(
-      data.annotated_image_base64
-        ? `data:image/jpeg;base64,${data.annotated_image_base64}`
-        : null
-    );
-    setLastDetections(Array.isArray(data.detections) ? data.detections : []);
+      const dataRef = hudDataRef.current;
+      dataRef.stats.sent += 1;
+      if (liveScan) {
+        dataRef.status = "Live scan active — confirming latest frame…";
+      }
+      scheduleHudFlush();
 
-    setFrameSummary({
-      pothole_count: Number(data.pothole_count) || 0,
-      crack_count: Number(data.crack_count) || 0,
-      total_damage_count:
-        Number(data.total_damage_count) || data.detections?.length || 0,
-      frame_severity: data.frame_severity || "none",
-    });
+      let data;
+      try {
+        data = await predictImage(file, activeCoords, DEFAULT_CONFIDENCE, {
+          liveScan,
+        });
+      } catch (err) {
+        if (token !== null && token !== scanTokenRef.current) return;
+        hudDataRef.current.status =
+          err instanceof Error ? err.message : "Failed to send frame.";
+        flushHud();
+        throw err;
+      }
+      if (
+        token !== null &&
+        (token !== scanTokenRef.current || !isMountedRef.current)
+      ) {
+        return;
+      }
 
-    setStats((prev) => ({
-      sent: prev.sent + 1,
-      reports: prev.reports + (data.report_created ? 1 : 0),
-      duplicates: prev.duplicates + (data.duplicate_skipped ? 1 : 0),
-    }));
+      const detections = Array.isArray(data.detections) ? data.detections : [];
+      const summary = {
+        pothole_count: Number(data.pothole_count) || 0,
+        crack_count: Number(data.crack_count) || 0,
+        total_damage_count:
+          Number(data.total_damage_count) || detections.length || 0,
+        frame_severity: data.frame_severity || "none",
+      };
 
-    if (data.report_created) {
-      const savedSeverity = data.report?.severity || data.detections?.[0]?.severity;
-      setStatusMsg(
-        `New ${savedSeverity ? `${savedSeverity} ` : ""}damage report saved & pushed to dashboard.`
-      );
-    } else if (data.duplicate_skipped) {
-      setStatusMsg("Detection skipped (duplicate within 10m / 30s).");
-    } else if ((data.detections || []).length > 0 && !activeCoords) {
-      setStatusMsg("Damage detected — waiting for GPS fix before saving.");
-    } else {
-      setStatusMsg("Scanning...");
-    }
-  }, []);
+      const latest = hudDataRef.current;
+      latest.detections = detections;
+      latest.summary = summary;
+      latest.stats.reports += data.report_created ? 1 : 0;
+      latest.stats.duplicates += data.duplicate_skipped ? 1 : 0;
+
+      if (data.annotated_image_base64 && isMountedRef.current) {
+        setConfirmedFrame({
+          preview: `data:image/jpeg;base64,${data.annotated_image_base64}`,
+          detectionCount: detections.length,
+          summary: { ...summary },
+        });
+      }
+
+      if (data.report_created) {
+        const savedSeverity =
+          data.report?.severity || data.detections?.[0]?.severity;
+        latest.status = `New ${
+          savedSeverity ? `${savedSeverity} ` : ""
+        }damage report saved & pushed to dashboard.`;
+      } else if (data.duplicate_skipped) {
+        latest.status = "Detection skipped (duplicate within 10m / 30s).";
+      } else if (detections.length > 0 && !activeCoords) {
+        latest.status = "Damage detected — waiting for GPS fix before saving.";
+      } else if (liveScan) {
+        latest.status =
+          detections.length > 0
+            ? `Damage confirmed on latest frame (${summary.pothole_count} pothole, ${summary.crack_count} crack).`
+            : "Live scan active — no damage in latest frame.";
+      } else {
+        latest.status = "Scanning...";
+      }
+      scheduleHudFlush();
+    },
+    [flushHud, scheduleHudFlush]
+  );
 
   const startCamera = useCallback(async () => {
     setCamError(null);
@@ -357,39 +443,68 @@ export default function ScanPage() {
     }
   }, [isMobile]);
 
-  const captureAndSend = useCallback(async () => {
-    if (inFlightRef.current) return;
-    const video = videoRef.current;
-    const canvas = canvasRef.current;
-    if (!video || !canvas || video.readyState < 2) return;
+  const captureAndSend = useCallback(
+    async (options = {}) => {
+      const { liveScan = false, token = null } = options;
+      if (inFlightRef.current) return;
+      const video = videoRef.current;
+      const canvas = canvasRef.current;
+      if (!video || !canvas || video.readyState < 2) return;
 
-    inFlightRef.current = true;
-    try {
-      const width = video.videoWidth || 640;
-      const height = video.videoHeight || 480;
-      canvas.width = width;
-      canvas.height = height;
+      inFlightRef.current = true;
+      try {
+        const width = video.videoWidth || 640;
+        const height = video.videoHeight || 480;
+        if (canvas.width !== width) canvas.width = width;
+        if (canvas.height !== height) canvas.height = height;
 
-      const ctx = canvas.getContext("2d");
-      if (!ctx) {
-        throw new Error("Could not create a canvas context.");
+        const ctx =
+          canvasCtxRef.current ||
+          (canvasCtxRef.current = canvas.getContext("2d"));
+        if (!ctx) {
+          throw new Error("Could not create a canvas context.");
+        }
+        ctx.drawImage(video, 0, 0, width, height);
+
+        const blob = await new Promise((resolve) =>
+          canvas.toBlob((b) => resolve(b), "image/jpeg", 0.72)
+        );
+        if (token !== null && token !== scanTokenRef.current) return;
+        if (!blob) {
+          setStatus("Could not capture a frame from the camera.");
+          return;
+        }
+        await sendBlobFrame(blob, `live_${Date.now()}.jpg`, {
+          liveScan,
+          token,
+        });
+      } catch (err) {
+        if (token !== null && token !== scanTokenRef.current) return;
+        setStatus(err?.message || "Failed to send frame.");
+      } finally {
+        inFlightRef.current = false;
       }
-      ctx.drawImage(video, 0, 0, width, height);
+    },
+    [sendBlobFrame, setStatus]
+  );
 
-      const blob = await new Promise((resolve) =>
-        canvas.toBlob((b) => resolve(b), "image/jpeg", 0.72)
-      );
-      if (!blob) {
-        setStatusMsg("Could not capture a frame from the camera.");
-        return;
-      }
-      await sendBlobFrame(blob, `live_${Date.now()}.jpg`);
-    } catch (err) {
-      setStatusMsg(err?.message || "Failed to send frame.");
-    } finally {
-      inFlightRef.current = false;
-    }
-  }, [sendBlobFrame]);
+  // Single-flight loop: the next frame is captured only after the previous
+  // request settles, so no frames queue up and stale results are discarded.
+  const runLiveStep = useCallback(
+    async function liveStep(token) {
+      if (!recordingRef.current || token !== scanTokenRef.current) return;
+      const startedAt = performance.now();
+      await captureAndSend({ liveScan: true, token });
+      if (!recordingRef.current || token !== scanTokenRef.current) return;
+      const elapsed = performance.now() - startedAt;
+      const delay = Math.max(0, LIVE_SCAN_INTERVAL_MS - elapsed);
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        void liveStep(token);
+      }, delay);
+    },
+    [captureAndSend]
+  );
 
   const handleStartRecording = async () => {
     if (recording || cameraPendingRef.current) return;
@@ -398,18 +513,15 @@ export default function ScanPage() {
       const ok = await startCamera();
       if (!ok) return;
       stopLoop();
+      const token = scanTokenRef.current;
       recordingRef.current = true;
       startGps();
       setRecording(true);
-      setStatusMsg(
-        coordsRef.current
-          ? "Live detection active — scan the road in front of you."
-          : "Live detection active — acquiring GPS fix for saved reports..."
-      );
-      void captureAndSend();
-      timerRef.current = setInterval(() => {
-        void captureAndSend();
-      }, LIVE_SCAN_INTERVAL_MS);
+      hudDataRef.current.status = coordsRef.current
+        ? "Live detection active — scan the road in front of you."
+        : "Live detection active — acquiring GPS fix for saved reports...";
+      flushHud();
+      void runLiveStep(token);
     } finally {
       cameraPendingRef.current = false;
     }
@@ -419,7 +531,7 @@ export default function ScanPage() {
     stopLoop();
     stopCamera();
     setRecording(false);
-    setStatusMsg("Live detection stopped.");
+    setStatus("Live detection stopped.");
   };
 
   const handleMediaFile = async (e) => {
@@ -459,7 +571,9 @@ export default function ScanPage() {
 
         canvas.width = video.videoWidth || 640;
         canvas.height = video.videoHeight || 480;
-        const ctx = canvas.getContext("2d");
+        const ctx =
+          canvasCtxRef.current ||
+          (canvasCtxRef.current = canvas.getContext("2d"));
         if (!ctx) {
           throw new Error("Could not create a canvas context.");
         }
@@ -479,7 +593,7 @@ export default function ScanPage() {
 
         setMediaProgress(`Done (${timestamps.length} frames sampled).`);
       } catch (err) {
-        setStatusMsg(err?.message || "Video sampling failed.");
+        setStatus(err?.message || "Video sampling failed.");
       } finally {
         if (objectUrl) URL.revokeObjectURL(objectUrl);
         if (video) {
@@ -497,7 +611,7 @@ export default function ScanPage() {
       await sendBlobFrame(file, file.name || `photo_${Date.now()}.jpg`);
       setMediaProgress("Photo analyzed.");
     } catch (err) {
-      setStatusMsg(err?.message || "Photo upload failed.");
+      setStatus(err?.message || "Photo upload failed.");
     } finally {
       setProcessingMedia(false);
     }
@@ -512,15 +626,21 @@ export default function ScanPage() {
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
-      setStatusMsg("Copy failed; select the URL manually.");
+      setStatus("Copy failed; select the URL manually.");
     }
   };
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       stopLoop();
       stopCamera();
       stopGps();
+      if (hudFlushTimerRef.current) {
+        clearTimeout(hudFlushTimerRef.current);
+        hudFlushTimerRef.current = null;
+      }
     };
   }, [stopLoop, stopCamera, stopGps]);
 
@@ -530,7 +650,7 @@ export default function ScanPage() {
     setMode(nextMode);
   };
 
-  const topDetection = pickPrimaryDetection(lastDetections);
+  const topDetection = pickPrimaryDetection(hud.detections);
   const topDetectionStyle = topDetection
     ? resolveSeverityStyle(topDetection.severity)
     : null;
@@ -668,8 +788,9 @@ export default function ScanPage() {
         {mode === "camera" && (
           <section className="space-y-3 rounded-xl border border-slate-800 bg-slate-900 p-4">
             <p className="text-xs text-slate-300">
-              Point your camera at the road. Potholes and cracks are outlined live on screen, then
-              saved with GPS location, annotated frame and severity to the database.
+              Point your camera at the road. The live preview stays smooth and unblocked while the
+              backend confirms damage, applies privacy blurring, deduplicates within 10m / 30s,
+              saves the report and pushes updates to the dashboard.
             </p>
 
             <div className="relative aspect-4/3 w-full overflow-hidden rounded-xl border border-slate-800 bg-slate-950">
@@ -681,13 +802,6 @@ export default function ScanPage() {
                   cameraReady ? "block" : "hidden"
                 }`}
               />
-              {recording && lastPreview && (
-                <img
-                  src={lastPreview}
-                  alt="Live annotated road damage detection"
-                  className="absolute inset-0 h-full w-full object-cover"
-                />
-              )}
               {!cameraReady && (
                 <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-slate-400">
                   <Camera className="h-8 w-8" />
@@ -700,43 +814,55 @@ export default function ScanPage() {
                 </div>
               )}
               {cameraReady && recording && (
-                <>
-                  <div className="absolute left-3 top-3 inline-flex items-center gap-1.5 rounded-full bg-slate-950/80 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-red-200 ring-1 ring-red-500/60">
-                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-red-500" />
-                    {lastPreview ? "Live AI overlay" : "Starting AI..."}
-                  </div>
-                  {topDetection && topDetectionStyle && (
-                    <div
-                      className={`absolute right-3 top-3 rounded-lg border px-2.5 py-1 text-[11px] font-bold uppercase ${topDetectionStyle.badgeClass}`}
-                    >
-                      {topDetection.class || "damage"} • {topDetectionStyle.label} •{" "}
-                      {Math.round((Number(topDetection.confidence) || 0) * 100)}%
-                    </div>
-                  )}
-                  <div
-                    className={`absolute left-3 bottom-3 inline-flex gap-2 rounded-lg border bg-slate-950/90 px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wide ring-1 ${
-                      frameSummary.frame_severity === "severe"
-                        ? "text-red-300 border-red-600/70 bg-red-950/40"
-                        : frameSummary.frame_severity === "moderate"
-                        ? "text-amber-300 border-amber-600/70 bg-amber-950/40"
-                        : "text-slate-300 border-slate-700/70"
-                    }`}
-                  >
-                    <span className="flex items-center gap-0.5">
-                      <span className="h-2 w-2 rounded-full bg-blue-400" />
-                      P:{frameSummary.pothole_count}
-                    </span>
-                    <span className="flex items-center gap-0.5">
-                      <span className="h-2 w-2 rounded-full bg-cyan-400" />
-                      C:{frameSummary.crack_count}
-                    </span>
-                    <span>
-                      F:{frameSummary.frame_severity}
-                    </span>
-                  </div>
-                </>
+                <div className="pointer-events-none absolute left-3 top-3 inline-flex items-center gap-1.5 rounded-full bg-slate-950/80 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-red-200 ring-1 ring-red-500/60">
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-red-500" />
+                  Live
+                </div>
               )}
             </div>
+
+            {recording && (
+              <div className="space-y-1.5 rounded-lg border border-slate-800 bg-slate-950 p-3 text-[11px]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide text-red-300">
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-red-500" />
+                    Live HUD
+                  </span>
+                  {topDetection && topDetectionStyle ? (
+                    <span
+                      className={`rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase ${topDetectionStyle.badgeClass}`}
+                    >
+                      {topDetection.class || "damage"} •{" "}
+                      {Math.round((Number(topDetection.confidence) || 0) * 100)}% •{" "}
+                      {topDetectionStyle.label}
+                    </span>
+                  ) : (
+                    <span className="text-slate-400">
+                      No damage in latest confirmed frame
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-x-3 gap-y-1 text-slate-400">
+                  <span className="font-medium text-slate-300">
+                    GPS:{" "}
+                    {coords
+                      ? `${coords.latitude.toFixed(5)}, ${coords.longitude.toFixed(5)} (±${coords.accuracy}m)`
+                      : gpsError
+                        ? "unavailable"
+                        : "locating…"}
+                  </span>
+                  <span>Frames: {hud.stats.sent}</span>
+                  <span>Pins: {hud.stats.reports}</span>
+                  <span>Deduped: {hud.stats.duplicates}</span>
+                </div>
+                <div className="flex flex-wrap gap-x-3 gap-y-1 text-slate-400">
+                  <span>Potholes: {hud.summary.pothole_count}</span>
+                  <span>Cracks: {hud.summary.crack_count}</span>
+                  <span>Frame: {hud.summary.frame_severity}</span>
+                </div>
+                <p className="text-slate-300">{hud.status}</p>
+              </div>
+            )}
 
             <button
               type="button"
@@ -767,15 +893,15 @@ export default function ScanPage() {
 
         <div className="grid grid-cols-3 gap-2 text-center text-xs">
           <div className="rounded-lg border border-slate-800 bg-slate-900 p-2.5">
-            <div className="text-lg font-bold text-white">{stats.sent}</div>
+            <div className="text-lg font-bold text-white">{hud.stats.sent}</div>
             <div className="text-slate-400">Frames Sent</div>
           </div>
           <div className="rounded-lg border border-slate-800 bg-slate-900 p-2.5">
-            <div className="text-lg font-bold text-emerald-400">{stats.reports}</div>
+            <div className="text-lg font-bold text-emerald-400">{hud.stats.reports}</div>
             <div className="text-slate-400">Pins Logged</div>
           </div>
           <div className="rounded-lg border border-slate-800 bg-slate-900 p-2.5">
-            <div className="text-lg font-bold text-amber-400">{stats.duplicates}</div>
+            <div className="text-lg font-bold text-amber-400">{hud.stats.duplicates}</div>
             <div className="text-slate-400">Deduped</div>
           </div>
         </div>
@@ -789,22 +915,27 @@ export default function ScanPage() {
                 ? "No GPS fix yet — required to save camera detections"
                 : "No GPS fix yet (optional for photo/video uploads)"}
           </div>
-          <p className="mt-1 text-slate-400">{statusMsg}</p>
+          <p className="mt-1 text-slate-400">{hud.status}</p>
         </div>
 
-        {lastPreview && (
+        {confirmedFrame && (
           <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-900 p-3">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-white">Latest Model Output</span>
+              <span className="font-semibold text-white">Latest Confirmed Frame</span>
               <span className="text-slate-400">
-                {lastDetections.length} detection{lastDetections.length === 1 ? "" : "s"}
+                {confirmedFrame.detectionCount} detection
+                {confirmedFrame.detectionCount === 1 ? "" : "s"}
               </span>
             </div>
             <img
-              src={lastPreview}
-              alt="Latest annotated scan frame"
+              src={confirmedFrame.preview}
+              alt="Latest backend-confirmed annotated scan frame"
               className="w-full rounded-lg border border-slate-800"
             />
+            <p className="text-[11px] text-slate-400">
+              Backend-confirmed snapshot. The live camera feed above stays unblocked and no stale
+              boxes are drawn over the moving road.
+            </p>
           </div>
         )}
       </main>

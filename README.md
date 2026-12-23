@@ -103,6 +103,8 @@ Prediction responses include per-detection severity and polygon data plus frame 
 }
 ```
 
+Optional `live_scan=true` on `POST /predict` keeps the response identical but skips annotated JPEG/base64 encoding on live hot-tick frames with no detections. Detections with GPS still create/deduplicate reports and broadcast `new_report` over `/ws`; omitting the flag preserves the original full response behavior.
+
 ## Configuration
 
 Copy `.env.example` and configure production services as needed.
